@@ -39,6 +39,24 @@
   * When a resent `Receive` is rejected because the server is still processing the original, it is resent until the original completes or the operation timeout plus 30 seconds has passed
   * The backoff between retries is capped at 32 times `reconnection_backoff`
 * Retry creating a shell up to 2 times when it fails with the transient `ERROR_KEY_DELETED` error
+* Fix `RunspacePool.get_available_runspaces()` setting `max_runspaces` to the number of available runspaces
+* Fix `PowerShell.invoke` and `begin_invoke` ignoring `apartment_state=ApartmentState.STA` and using the `RunspacePool` apartment state
+* Fix `RunspacePool.open()` with a large `application_arguments` value not sending the data that did not fit in the create request, the open waited forever
+* Added the `timeout` parameter to `WinRS.send` to override the WSMan operation timeout of the request
+* Fix `RunspacePool.is_alive()` raising a read timeout rather than returning `False`
+* Fix decoding `_xHHHH_` escape sequences in CLIXML strings, it now matches how PowerShell decodes them
+  * A string with `_x` followed by non-hex chars, like `my_xpath`, no longer fails to decode
+  * Text with some CJK characters is no longer corrupted when the string also has an escape sequence
+  * `_X` is decoded as well as `_x`
+  * A lone surrogate is kept rather than failing to decode, and is escaped when serialized
+* The type inferred when serializing a Python value without metadata has changed
+  * A `float` is serialized as a `System.Double` rather than a `System.Single`
+  * An `int` is serialized as the first of `System.Int32`, `System.Int64`, `System.Decimal` or `System.Double` that fits, it was always a `System.Int32`
+  * A `datetime` is serialized as a `System.DateTime`, it previously failed
+    * A naive `datetime` is an `Unspecified` kind, a UTC `datetime` is a `Utc` kind and any other timezone is converted to the server's local time, like PowerShell does
+    * A `DateTime` from the server is still returned as its ISO 8601 string, which can be sent back as is without losing its kind or precision
+* Fix serializing a `System.DateTime` with the `DT` tag failing
+* Fix serializing a `Queue` or a list as a `Stack` emptying the original object
 
 ## 0.9.1 - 2026-03-16
 

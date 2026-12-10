@@ -133,6 +133,8 @@ class TransportFake:
             raise AuthenticationError("Failed to authenticate the user %s with %s" % (self.username, self.auth))
         elif current_msg.get("http_error", False):
             raise requests.exceptions.ConnectionError()
+        elif current_msg.get("read_timeout", False):
+            raise requests.exceptions.ReadTimeout()
 
         if "timeout" in current_msg.keys():
             time.sleep(current_msg["timeout"])

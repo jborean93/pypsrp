@@ -285,6 +285,7 @@ class WinRS:
         data: bytes,
         command_id: str | None = None,
         end: bool | None = None,
+        timeout: int | None = None,
     ) -> ET.Element:
         """
         Send the input data to the shell or command (if command_id is set)
@@ -294,6 +295,8 @@ class WinRS:
         :param command_id: If the input data is for a command, then this
             specifies the Command ID it is for
         :param end: Whether this is the last input element for the command
+        :param timeout: Override the default wsman:OperationTimeout value for
+            the request
         :return: The raw WSMan body of the response
         """
         rsp = NAMESPACES["rsp"]
@@ -306,7 +309,7 @@ class WinRS:
             resp.attrib["CommandId"] = command_id
 
         resp.text = base64.b64encode(data).decode("utf-8")
-        return self.wsman.send(self.resource_uri, send, selector_set=self._selector_set)
+        return self.wsman.send(self.resource_uri, send, selector_set=self._selector_set, timeout=timeout)
 
     def signal(
         self,

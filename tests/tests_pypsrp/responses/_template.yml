@@ -9,6 +9,7 @@ messages:
     protocol: http
     code: 500
   http_error: yes  # no or omit to not fire a ConnectionError in this message
+  read_timeout: yes  # no or omit to not fire a ReadTimeout in this message
   overrides:
   - path: The path to the element, this is requirement
     attributes:
