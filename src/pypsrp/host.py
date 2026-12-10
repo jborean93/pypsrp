@@ -1,14 +1,23 @@
 # Copyright: (c) 2018, Jordan Borean (@jborean93) <jborean93@gmail.com>
 # MIT License (see LICENSE or https://opensource.org/licenses/MIT)
 
+# The host methods below are callbacks invoked by run_method() with a fixed
+# signature defined by MS-PSRP and are meant to be overridden by users, the
+# default implementations do not need to use every parameter.
+# pyright: reportUnusedParameter=false
+# RunspacePool/PowerShell are only imported for type annotations but
+# powershell.py references PSHost, the cycle is benign.
+# pyright: reportImportCycles=false
+
+from __future__ import annotations
+
 import logging
-import typing
+import typing as t
 import uuid
 import xml.etree.ElementTree as ET
 
 from pypsrp.complex_objects import (
     Array,
-    BufferCell,
     Color,
     Coordinates,
     CultureInfo,
@@ -19,21 +28,23 @@ from pypsrp.complex_objects import (
     PSCredential,
     Size,
 )
-from pypsrp.powershell import PowerShell, RunspacePool
+
+if t.TYPE_CHECKING:
+    from pypsrp.powershell import PowerShell, RunspacePool
 
 log = logging.getLogger(__name__)
 
 
-class PSHost(object):
+class PSHost:
     def __init__(
         self,
-        current_culture: typing.Optional[CultureInfo],
-        current_ui_culture: typing.Optional[CultureInfo],
+        current_culture: CultureInfo | None,
+        current_ui_culture: CultureInfo | None,
         debugger_enabled: bool,
-        name: typing.Optional[str],
-        private_data: typing.Optional[typing.Dict],
-        ui: typing.Optional["PSHostUserInterface"],
-        version: str,
+        name: str | None,
+        private_data: dict[str, t.Any] | None,
+        ui: PSHostUserInterface | None,
+        version: str | None,
     ) -> None:
         """
         Defines the properties and facilities provided by an application
@@ -60,7 +71,7 @@ class PSHost(object):
         self.ui = ui
         self.debugger_enabled = debugger_enabled
         self.private_data = private_data
-        self.rc: typing.Optional[int] = None
+        self.rc: int | None = None
 
         self.name = name
         self.version = version
@@ -71,10 +82,10 @@ class PSHost(object):
     def run_method(
         self,
         method_identifier: HostMethodIdentifier,
-        args: typing.List,
+        args: list[t.Any],
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell] = None,
-    ) -> typing.Any:
+        pipeline: PowerShell | None = None,
+    ) -> t.Any:
         """
         Run a host call method requested by the server and return the response
         from this method to send back to the server.
@@ -113,8 +124,8 @@ class PSHost(object):
     def GetName(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
-    ) -> typing.Optional[str]:
+        pipeline: PowerShell | None,
+    ) -> str | None:
         """
         MI: 1
         SHOULD return a string identifying the hosting application in a user
@@ -130,8 +141,8 @@ class PSHost(object):
     def GetVersion(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
-    ) -> typing.Optional[ET.Element]:
+        pipeline: PowerShell | None,
+    ) -> ET.Element | None:
         """
         MI: 2
         SHOULD return the version number of the hosting application.
@@ -148,7 +159,7 @@ class PSHost(object):
     def GetInstanceId(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
     ) -> uuid.UUID:
         """
         MI: 3
@@ -164,8 +175,8 @@ class PSHost(object):
     def GetCurrentCulture(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
-    ) -> typing.Optional[CultureInfo]:
+        pipeline: PowerShell | None,
+    ) -> CultureInfo | None:
         """
         MI: 4
         SHOULD return the host's culture.
@@ -180,8 +191,8 @@ class PSHost(object):
     def GetCurrentUICulture(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
-    ) -> typing.Optional[CultureInfo]:
+        pipeline: PowerShell | None,
+    ) -> CultureInfo | None:
         """
         MI: 5
         MUST return the host's UI culture.
@@ -196,7 +207,7 @@ class PSHost(object):
     def SetShouldExit(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
         exit_code: int,
     ) -> None:
         """
@@ -216,7 +227,7 @@ class PSHost(object):
     def EnterNestedPrompt(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
     ) -> None:
         """
         MI: 7
@@ -231,7 +242,7 @@ class PSHost(object):
     def ExitNestedPrompt(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
     ) -> None:
         """
         MI: 8
@@ -246,7 +257,7 @@ class PSHost(object):
     def NotifyBeginApplication(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
     ) -> None:
         """
         MI: 9
@@ -262,7 +273,7 @@ class PSHost(object):
     def NotifyEndApplication(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
     ) -> None:
         """
         MI: 10
@@ -276,10 +287,10 @@ class PSHost(object):
         pass
 
 
-class PSHostUserInterface(object):
+class PSHostUserInterface:
     def __init__(
         self,
-        raw_ui: typing.Optional["PSHostRawUserInterface"] = None,
+        raw_ui: PSHostRawUserInterface | None = None,
     ) -> None:
         """
         Defines the properties and facilities provided by a hosting application
@@ -297,13 +308,13 @@ class PSHostUserInterface(object):
 
         # the below properties don't need to be used, they are just here for
         # the default implementation
-        self.stdout: typing.List[str] = []
-        self.stderr: typing.List[str] = []
+        self.stdout: list[str] = []
+        self.stderr: list[str] = []
 
     def ReadLine(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
     ) -> str:
         """
         MI: 11
@@ -319,7 +330,7 @@ class PSHostUserInterface(object):
     def ReadLineAsSecureString(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
     ) -> ET.Element:
         """
         MI: 12
@@ -340,7 +351,7 @@ class PSHostUserInterface(object):
     def Write1(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
         value: str,
     ) -> None:
         """
@@ -357,7 +368,7 @@ class PSHostUserInterface(object):
     def Write2(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
         foreground_color: int,
         background_color: int,
         value: str,
@@ -385,7 +396,7 @@ class PSHostUserInterface(object):
     def WriteLine1(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
     ) -> None:
         """
         MI: 15
@@ -400,7 +411,7 @@ class PSHostUserInterface(object):
     def WriteLine2(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
         value: str,
     ) -> None:
         """
@@ -417,7 +428,7 @@ class PSHostUserInterface(object):
     def WriteLine3(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
         foreground_color: int,
         background_color: int,
         value: str,
@@ -445,7 +456,7 @@ class PSHostUserInterface(object):
     def WriteErrorLine(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
         message: str,
     ) -> None:
         """
@@ -462,7 +473,7 @@ class PSHostUserInterface(object):
     def WriteDebugLine(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
         message: str,
     ) -> None:
         """
@@ -479,7 +490,7 @@ class PSHostUserInterface(object):
     def WriteProgress(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
         source_id: int,
         record: str,
     ) -> None:
@@ -507,7 +518,7 @@ class PSHostUserInterface(object):
     def WriteVerboseLine(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
         message: str,
     ) -> None:
         """
@@ -524,7 +535,7 @@ class PSHostUserInterface(object):
     def WriteWarningLine(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
         message: str,
     ) -> None:
         """
@@ -541,11 +552,11 @@ class PSHostUserInterface(object):
     def Prompt(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
         caption: str,
         message: str,
-        description: typing.List[GenericComplexObject],
-    ) -> typing.Dict[str, typing.Any]:
+        description: list[GenericComplexObject],
+    ) -> dict[str, t.Any]:
         """
         MI: 23
         SHOULD prompt the user with a set of choices.
@@ -581,7 +592,7 @@ class PSHostUserInterface(object):
     def PromptForCredential1(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
         caption: str,
         message: str,
         user_name: str,
@@ -609,7 +620,7 @@ class PSHostUserInterface(object):
     def PromptForCredential2(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
         caption: str,
         message: str,
         user_name: str,
@@ -644,10 +655,10 @@ class PSHostUserInterface(object):
     def PromptForChoice(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
         caption: str,
         message: str,
-        choices: typing.List[GenericComplexObject],
+        choices: list[GenericComplexObject],
         default_choice: int,
     ) -> int:
         """
@@ -671,7 +682,7 @@ class PSHostUserInterface(object):
         raise NotImplementedError()
 
 
-class PSHostRawUserInterface(object):
+class PSHostRawUserInterface:
     def __init__(
         self,
         window_title: str,
@@ -731,7 +742,7 @@ class PSHostRawUserInterface(object):
     def GetForegroundColor(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
     ) -> Color:
         """
         MI: 27
@@ -746,8 +757,8 @@ class PSHostRawUserInterface(object):
     def SetForegroundColor(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
-        color: Color,
+        pipeline: PowerShell | None,
+        color: int,
     ) -> None:
         """
         MI: 28
@@ -762,7 +773,7 @@ class PSHostRawUserInterface(object):
     def GetBackgroundColor(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
     ) -> Color:
         """
         MI: 29
@@ -777,8 +788,8 @@ class PSHostRawUserInterface(object):
     def SetBackgroundColor(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
-        color: Color,
+        pipeline: PowerShell | None,
+        color: int,
     ) -> None:
         """
         MI: 30
@@ -793,7 +804,7 @@ class PSHostRawUserInterface(object):
     def GetCursorPosition(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
     ) -> Coordinates:
         """
         MI: 31
@@ -808,7 +819,7 @@ class PSHostRawUserInterface(object):
     def SetCursorPosition(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
         coordinates: GenericComplexObject,
     ) -> None:
         """
@@ -826,7 +837,7 @@ class PSHostRawUserInterface(object):
     def GetWindowPosition(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
     ) -> Coordinates:
         """
         MI: 33
@@ -842,7 +853,7 @@ class PSHostRawUserInterface(object):
     def SetWindowPosition(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
         coordinates: GenericComplexObject,
     ) -> None:
         """
@@ -861,7 +872,7 @@ class PSHostRawUserInterface(object):
     def GetCursorSize(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
     ) -> int:
         """
         MI: 35
@@ -876,7 +887,7 @@ class PSHostRawUserInterface(object):
     def SetCursorSize(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
         percentage: int,
     ) -> None:
         """
@@ -892,7 +903,7 @@ class PSHostRawUserInterface(object):
     def GetBufferSize(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
     ) -> Size:
         """
         MI: 37
@@ -909,7 +920,7 @@ class PSHostRawUserInterface(object):
     def SetBufferSize(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
         size: GenericComplexObject,
     ) -> None:
         """
@@ -928,7 +939,7 @@ class PSHostRawUserInterface(object):
     def GetWindowSize(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
     ) -> Size:
         """
         MI: 39
@@ -943,7 +954,7 @@ class PSHostRawUserInterface(object):
     def SetWindowSize(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
         size: GenericComplexObject,
     ) -> None:
         """
@@ -961,7 +972,7 @@ class PSHostRawUserInterface(object):
     def GetWindowTitle(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
     ) -> str:
         """
         MI: 41
@@ -976,7 +987,7 @@ class PSHostRawUserInterface(object):
     def SetWindowTitle(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
         title: str,
     ) -> None:
         """
@@ -992,7 +1003,7 @@ class PSHostRawUserInterface(object):
     def GetMaxWindowSize(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
     ) -> Size:
         """
         MI: 43
@@ -1008,7 +1019,7 @@ class PSHostRawUserInterface(object):
     def GetMaxPhysicalWindowSize(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
     ) -> Size:
         """
         MI: 44
@@ -1025,7 +1036,7 @@ class PSHostRawUserInterface(object):
     def GetKeyAvailable(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
     ) -> bool:
         """
         MI: 45
@@ -1041,7 +1052,7 @@ class PSHostRawUserInterface(object):
     def ReadKey(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
         options: int = 4,
     ) -> KeyInfo:
         """
@@ -1061,7 +1072,7 @@ class PSHostRawUserInterface(object):
     def FlushInputBuffer(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
     ) -> None:
         """
         MI: 47
@@ -1076,7 +1087,7 @@ class PSHostRawUserInterface(object):
     def SetBufferContents1(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
         rectangle: GenericComplexObject,
         fill: GenericComplexObject,
     ) -> None:
@@ -1100,7 +1111,7 @@ class PSHostRawUserInterface(object):
     def SetBufferContents2(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
         origin: GenericComplexObject,
         contents: GenericComplexObject,
     ) -> None:
@@ -1132,7 +1143,7 @@ class PSHostRawUserInterface(object):
     def GetBufferContents(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
         rectangle: GenericComplexObject,
     ) -> Array:
         """
@@ -1153,11 +1164,11 @@ class PSHostRawUserInterface(object):
     def ScrollBufferContents(
         self,
         runspace: RunspacePool,
-        pipeline: typing.Optional[PowerShell],
+        pipeline: PowerShell | None,
         source: GenericComplexObject,
-        destination: Coordinates,
+        destination: GenericComplexObject,
         clip: GenericComplexObject,
-        fill: BufferCell,
+        fill: GenericComplexObject,
     ) -> None:
         """
         MI: 51

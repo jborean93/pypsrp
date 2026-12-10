@@ -1,7 +1,7 @@
 # Copyright: (c) 2018, Jordan Borean (@jborean93) <jborean93@gmail.com>
 # MIT License (see LICENSE or https://opensource.org/licenses/MIT)
 
-import typing
+import typing as t
 
 from pypsrp.complex_objects import PSInvocationState, RunspacePoolState
 
@@ -103,7 +103,7 @@ class WSManFaultError(WinRMError):
 
 # PSRP Exceptions below
 class _InvalidStateError(WinRMError):
-    _STATE_OBJ: typing.Optional[typing.Type] = None
+    _STATE_OBJ: type[RunspacePoolState] | type[PSInvocationState] | None = None
 
     @property
     def current_state(self):
@@ -119,11 +119,13 @@ class _InvalidStateError(WinRMError):
 
     @property
     def message(self):
-        current_state = str(self._STATE_OBJ(self.current_state))
+        # Always set by the concrete subclasses.
+        state_obj = t.cast("type[RunspacePoolState] | type[PSInvocationState]", self._STATE_OBJ)
+        current_state = str(state_obj(self.current_state))
         expected_state = self.expected_state
         if not isinstance(expected_state, list):
             expected_state = [expected_state]
-        exp_state = [str(self._STATE_OBJ(s)) for s in expected_state]
+        exp_state = [str(state_obj(s)) for s in t.cast("list[t.Any]", expected_state)]
         return "Cannot '%s' on the current state '%s', expecting state(s): '%s'" % (
             self.action,
             current_state,

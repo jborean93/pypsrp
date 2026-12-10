@@ -3,9 +3,10 @@
 
 import base64
 import binascii
+import collections.abc as c
 import logging
 import re
-import typing
+import typing as t
 import uuid
 import xml.etree.ElementTree as ET
 from copy import copy
@@ -51,15 +52,25 @@ from pypsrp.messages import (
 
 log = logging.getLogger(__name__)
 
+_PackFunction = t.Callable[[ObjectMeta, t.Any], "ET.Element | str | None"]
+_UnpackFunction = t.Callable[[ET.Element], t.Any]
 
-class Serializer(object):
+
+def _element_text(element: ET.Element) -> str:
+    # Primitive elements always contain text. A missing value is passed
+    # through as is so malformed data fails the same way it always has.
+    return t.cast(str, element.text)
+
+
+class Serializer:
     def __init__(self) -> None:
         self.obj_id = 0
-        self.obj: typing.Dict = {}
+        self.obj: dict[str, t.Any] = {}
         self.tn_id = 0
-        self.tn: typing.Dict = {}
+        # Maps both a TN RefId to the type names and a main type name to its RefId
+        self.tn: dict[str, t.Any] = {}
 
-        self.cipher: typing.Any = None
+        self.cipher: t.Any = None
         # Finds C0, C1 and surrogate pairs in a unicode string for us to
         # encode according to the PSRP rules
         self._serial_str = re.compile("[\u0000-\u001f\u007f-\u009f\U00010000-\U0010ffff]")
@@ -71,11 +82,11 @@ class Serializer(object):
 
     def serialize(
         self,
-        value: typing.Any,
-        metadata: typing.Optional[ObjectMeta] = None,
-        parent: typing.Optional[ET.Element] = None,
+        value: t.Any,
+        metadata: ObjectMeta | None = None,
+        parent: ET.Element | None = None,
         clear: bool = True,
-    ) -> typing.Optional[ET.Element]:
+    ) -> ET.Element | None:
         """
         Serializes a raw value or class into an XML Element that can be sent
         over to the remote host.
@@ -92,13 +103,14 @@ class Serializer(object):
             self._clear()
 
         if isinstance(value, ET.Element):
+            value_element = t.cast(ET.Element, value)
             if metadata is not None and metadata.name is not None:
-                value.attrib["N"] = metadata.name
+                value_element.attrib["N"] = metadata.name
 
             if parent is not None:
-                parent.append(value)
+                parent.append(value_element)
 
-            return value
+            return value_element
 
         metadata = metadata or ObjectMeta()
         if metadata.tag == "*":
@@ -108,10 +120,12 @@ class Serializer(object):
             else:
                 metadata.tag = self._get_tag_from_value(value)
 
-        pack_function: typing.Callable[[ObjectMeta, typing.Any], ET.Element] = {  # type: ignore[assignment] # Not sure why
+        pack_functions: dict[str, _PackFunction] = {
             # primitive types
             "S": lambda m, d: self._serialize_string(d),
-            "ToString": lambda d: self._serialize_string(d),
+            # Pre-existing bug: this only accepts 1 argument so it raises TypeError if used, kept as is to avoid a
+            # behaviour change.
+            "ToString": lambda d: self._serialize_string(d),  # pyright: ignore[reportAssignmentType, reportArgumentType]
             "C": lambda m, d: str(ord(d)),
             "B": lambda m, d: str(d).lower(),
             "DT": lambda m, d: None,
@@ -141,9 +155,8 @@ class Serializer(object):
             "QUE": self._serialize_que,
             "STK": self._serialize_stk,
             "DCT": self._serialize_dct,
-        }[
-            metadata.tag
-        ]
+        }
+        pack_function = pack_functions[metadata.tag]
 
         if value is None:
             if metadata.optional:
@@ -155,7 +168,9 @@ class Serializer(object):
                 element = ET.Element(metadata.tag)
                 element.text = element_value
             else:
-                element = element_value
+                # The DT packer returns None, serializing DateTime is not
+                # implemented and will fail here as it always has.
+                element = t.cast(ET.Element, element_value)
 
         if metadata.name is not None:
             element.attrib["N"] = metadata.name
@@ -167,10 +182,10 @@ class Serializer(object):
 
     def deserialize(
         self,
-        element: typing.Union[ET.Element, str],
-        metadata: typing.Optional[ObjectMeta] = None,
+        element: ET.Element | str,
+        metadata: ObjectMeta | None = None,
         clear: bool = True,
-    ) -> typing.Any:
+    ) -> t.Any:
         if clear:
             self._clear()
 
@@ -193,27 +208,27 @@ class Serializer(object):
         obj_types = self._get_types_from_obj(element)
 
         # check if it is a primitive object
-        unpack_function: typing.Optional[typing.Callable[[ET.Element], typing.Any]] = {
+        unpack_functions: dict[str, _UnpackFunction] = {
             # Primitive types
             "S": lambda d: self._deserialize_string(d.text),
             "ToString": lambda d: self._deserialize_string(d.text),
-            "C": lambda d: chr(int(d.text)),
-            "B": lambda d: d.text.lower() == "true",
+            "C": lambda d: chr(int(_element_text(d))),
+            "B": lambda d: _element_text(d).lower() == "true",
             "DT": lambda d: d.text,
             "TS": lambda d: d.text,
-            "By": lambda d: int(d.text),
-            "SB": lambda d: int(d.text),
-            "U16": lambda d: int(d.text),
-            "I16": lambda d: int(d.text),
-            "U32": lambda d: int(d.text),
-            "I32": lambda d: int(d.text),
-            "U64": lambda d: int(d.text),
-            "I64": lambda d: int(d.text),
-            "Sg": lambda d: float(d.text),
-            "Db": lambda d: float(d.text),
+            "By": lambda d: int(_element_text(d)),
+            "SB": lambda d: int(_element_text(d)),
+            "U16": lambda d: int(_element_text(d)),
+            "I16": lambda d: int(_element_text(d)),
+            "U32": lambda d: int(_element_text(d)),
+            "I32": lambda d: int(_element_text(d)),
+            "U64": lambda d: int(_element_text(d)),
+            "I64": lambda d: int(_element_text(d)),
+            "Sg": lambda d: float(_element_text(d)),
+            "Db": lambda d: float(_element_text(d)),
             "D": lambda d: d.text,  # TODO: deserialize this
-            "BA": lambda d: base64.b64decode(d.text),
-            "G": lambda d: uuid.UUID(d.text),
+            "BA": lambda d: base64.b64decode(_element_text(d)),
+            "G": lambda d: uuid.UUID(_element_text(d)),
             "URI": lambda d: self._deserialize_string(d.text),
             "Nil": lambda d: None,
             "Version": lambda d: d.text,
@@ -222,13 +237,14 @@ class Serializer(object):
             "SS": lambda d: self._deserialize_secure_string(d),
             # references an object already deserialized
             "Ref": lambda d: self.obj[d.attrib["RefId"]],
-        }.get(element.tag)
+        }
+        unpack_function = unpack_functions.get(element.tag)
 
         if unpack_function is not None:
             return unpack_function(element)
 
         # not a primitive object, so try and decode the complex object
-        if type(metadata) == ObjectMeta and metadata.object is None:
+        if type(metadata) is ObjectMeta and metadata.object is None:
             structures = {
                 "Selected.Microsoft.PowerShell.Commands.GenericMeasureInfo": ObjectMeta(
                     "Obj", object=CommandMetadataCount
@@ -341,7 +357,7 @@ class Serializer(object):
 
         # we were unable to find the complex object type so just return the
         # element
-        obj: typing.Any
+        obj: t.Any
         if metadata is None:
             obj = element_string
         elif metadata.tag == "Obj":
@@ -370,30 +386,30 @@ class Serializer(object):
 
     def _get_tag_from_value(
         self,
-        value: typing.Any,
+        value: t.Any,
     ) -> str:
         # Get's the XML tag based on the value type, this is a simple list
         # and explicit tagging is recommended.
 
-        value_type = type(value)
-        if value_type == int:
+        value_type = t.cast("type[t.Any]", type(value))
+        if value_type is int:
             return "I32"
-        elif value_type == bool:
+        elif value_type is bool:
             return "B"
-        elif value_type == float:
+        elif value_type is float:
             return "Sg"
-        elif value_type == str:
+        elif value_type is str:
             return "S"
-        elif value_type == bytes:
+        elif value_type is bytes:
             # This will only occur in Python 3 as a byte string in Python 2 is
             # a str. If users on that platform want a BA then they need to
             # explicitly set the metadata themselves
             return "BA"
-        elif value_type == uuid.UUID:
+        elif value_type is uuid.UUID:
             return "G"
-        elif value_type == list:
+        elif value_type is list:
             return "LST"
-        elif value_type == dict:
+        elif value_type is dict:
             return "DCT"
         elif isinstance(value, Queue):
             return "QUE"
@@ -408,8 +424,8 @@ class Serializer(object):
 
     def _serialize_obj(
         self,
-        metadata: ObjectMeta,
-        value: typing.Any,
+        _metadata: ObjectMeta,
+        value: t.Any,
     ) -> ET.Element:
         obj = ET.Element("Obj", RefId=self._get_obj_id())
 
@@ -424,7 +440,7 @@ class Serializer(object):
             attr_value = getattr(value, attr)
             self._create_obj(obj, attr_value, meta=property_meta)
 
-        def serialize_prop(parent: str, properties: typing.Tuple[typing.Tuple[str, ObjectMeta], ...]) -> None:
+        def serialize_prop(parent: str, properties: tuple[tuple[str, ObjectMeta], ...]) -> None:
             if len(properties) == 0:
                 return
             parent_et = ET.SubElement(obj, parent)
@@ -439,8 +455,8 @@ class Serializer(object):
 
     def _serialize_dynamic_obj(
         self,
-        metadata: ObjectMeta,
-        value: typing.Any,
+        _metadata: ObjectMeta,
+        value: t.Any,
     ) -> ET.Element:
         obj = ET.Element("Obj", RefId=self._get_obj_id())
         self.obj[obj.attrib["RefId"]] = value
@@ -472,8 +488,8 @@ class Serializer(object):
 
     def _serialize_que(
         self,
-        metadata: QueueMeta,
-        values: Queue,
+        metadata: ObjectMeta,
+        values: Queue[t.Any],
     ) -> ET.Element:
         obj = ET.Element("Obj", RefId=self._get_obj_id())
         if not isinstance(metadata, QueueMeta):
@@ -492,9 +508,11 @@ class Serializer(object):
 
     def _serialize_stk(
         self,
-        metadata: StackMeta,
-        values: typing.List,
+        metadata: ObjectMeta,
+        values: list[t.Any],
     ) -> ET.Element:
+        # The STK tag is only set by a StackMeta
+        metadata = t.cast(StackMeta, metadata)
         obj = ET.Element("Obj", RefId=self._get_obj_id())
         self._create_tn(obj, metadata.list_types)
 
@@ -510,15 +528,15 @@ class Serializer(object):
 
     def _serialize_ie(
         self,
-        metadata: ListMeta,
-        values: typing.List,
+        metadata: ObjectMeta,
+        values: c.Iterable[t.Any],
     ) -> ET.Element:
         return self._serialize_lst(metadata, values, tag="IE")
 
     def _serialize_lst(
         self,
-        metadata: ListMeta,
-        values: typing.List,
+        metadata: ObjectMeta,
+        values: c.Iterable[t.Any],
         tag: str = "LST",
     ) -> ET.Element:
         obj = ET.Element("Obj", RefId=self._get_obj_id())
@@ -535,8 +553,8 @@ class Serializer(object):
 
     def _serialize_dct(
         self,
-        metadata: DictionaryMeta,
-        values: typing.Dict,
+        metadata: ObjectMeta,
+        values: dict[t.Any, t.Any] | tuple[tuple[t.Any, t.Any], ...],
     ) -> ET.Element:
         obj = ET.Element("Obj", RefId=self._get_obj_id())
         if not isinstance(metadata, DictionaryMeta):
@@ -546,7 +564,7 @@ class Serializer(object):
         dct = ET.SubElement(obj, "DCT")
 
         # allow dicts to be defined as a tuple so that the order is kept
-        iterator: typing.Iterable[typing.Tuple[typing.Any, typing.Any]]
+        iterator: c.Iterable[tuple[t.Any, t.Any]]
         if isinstance(values, tuple):
             iterator = values
         else:
@@ -563,12 +581,12 @@ class Serializer(object):
 
     def _serialize_string(
         self,
-        value: typing.Optional[str],
-    ) -> typing.Optional[str]:
+        value: str | None,
+    ) -> str | None:
         if value is None:
             return None
 
-        def rplcr(matchobj):
+        def rplcr(matchobj: re.Match[str]) -> str:
             surrogate_char = matchobj.group(0)
             byte_char = to_bytes(surrogate_char, encoding="utf-16-be")
             hex_char = to_unicode(binascii.hexlify(byte_char)).upper()
@@ -614,7 +632,7 @@ class Serializer(object):
         self,
         element: ET.Element,
         metadata: ObjectMeta,
-    ) -> typing.Any:
+    ) -> t.Any:
         obj = metadata.object()
         self.obj[element.attrib["RefId"]] = obj
 
@@ -622,10 +640,8 @@ class Serializer(object):
         if to_string_value is not None:
             obj._to_string = self._deserialize_string(to_string_value.text)
 
-        def deserialize_property(prop_tag: str, properties: typing.Tuple[typing.Tuple[str, ObjectMeta], ...]) -> None:
+        def deserialize_property(prop_tag: str, properties: tuple[tuple[str, ObjectMeta], ...]) -> None:
             for attr, property_meta in properties:
-                if attr == "invocation_info":
-                    a = ""
                 property_name = "Unknown"
                 property_filter = ""
                 if property_meta.name is not None:
@@ -668,7 +684,7 @@ class Serializer(object):
         self,
         element: ET.Element,
         metadata: ObjectMeta,
-    ) -> typing.Any:
+    ) -> t.Any:
         obj = metadata.object()
         self.obj[element.attrib["RefId"]] = obj
 
@@ -701,8 +717,8 @@ class Serializer(object):
     def _deserialize_lst(
         self,
         element: ET.Element,
-        metadata: typing.Optional[ObjectMeta] = None,
-    ) -> typing.List:
+        metadata: ObjectMeta | None = None,
+    ) -> list[t.Any]:
         value_meta = getattr(metadata, "list_value_meta", None)
 
         list_value = list(self._deserialize_list_values(element, "LST", value_meta=value_meta))
@@ -712,8 +728,8 @@ class Serializer(object):
     def _deserialize_que(
         self,
         element: ET.Element,
-    ) -> Queue:
-        queue: Queue = Queue()
+    ) -> Queue[t.Any]:
+        queue: Queue[t.Any] = Queue()
 
         for entry in self._deserialize_list_values(element, "QUE"):
             queue.put(entry)
@@ -723,7 +739,7 @@ class Serializer(object):
     def _deserialize_stk(
         self,
         element: ET.Element,
-    ) -> typing.List:
+    ) -> list[t.Any]:
         # no native Stack object in Python so just use a list
         stack = list(self._deserialize_list_values(element, "STK"))
 
@@ -733,8 +749,8 @@ class Serializer(object):
         self,
         element: ET.Element,
         list_type: str,
-        value_meta: typing.Optional[ObjectMeta] = None,
-    ) -> typing.Iterable[typing.Any]:
+        value_meta: ObjectMeta | None = None,
+    ) -> c.Iterator[t.Any]:
         entries = element.find(list_type)
         if entries is None:
             return
@@ -746,8 +762,8 @@ class Serializer(object):
     def _deserialize_dct(
         self,
         element: ET.Element,
-    ) -> typing.Dict:
-        dictionary = {}
+    ) -> dict[t.Any, t.Any]:
+        dictionary: dict[t.Any, t.Any] = {}
         entries = element.findall("DCT/En")
         for entry in entries:
             key = entry.find("*[@N='Key']")
@@ -761,12 +777,12 @@ class Serializer(object):
 
     def _deserialize_string(
         self,
-        value: typing.Optional[str],
+        value: str | None,
     ) -> str:
         if value is None:
             return ""
 
-        def rplcr(matchobj):
+        def rplcr(matchobj: re.Match[bytes]) -> bytes:
             # The matched object is the UTF-16 byte representation of the UTF-8
             # hex string value. We need to decode the byte str to unicode and
             # then unhexlify that hex string to get the actual bytes of the
@@ -786,7 +802,7 @@ class Serializer(object):
         bytes_value = re.sub(self._deserial_str, rplcr, unicode_bytes)
         return to_unicode(bytes_value, encoding="utf-16-be")
 
-    def _deserialize_secure_string(self, value: ET.Element) -> typing.Union[ET.Element, str]:
+    def _deserialize_secure_string(self, value: ET.Element) -> ET.Element | str:
         if self.cipher is None:
             # cipher is not set up so we can't decrypt the string, just return
             # the raw element
@@ -816,11 +832,12 @@ class Serializer(object):
     def _get_types_from_obj(
         self,
         element: ET.Element,
-    ) -> typing.List[str]:
+    ) -> list[str]:
         obj_types = [e.text or "" for e in element.findall("TN/T")]
 
-        if len(obj_types) > 0:
-            ref_id = element.find("TN").attrib["RefId"]  # type: ignore[union-attr] # Mandated by the spec
+        tn = element.find("TN")
+        if tn is not None and len(obj_types) > 0:
+            ref_id = tn.attrib["RefId"]
             self.tn[ref_id] = obj_types
 
         tn_ref = element.find("TNRef")
@@ -833,7 +850,7 @@ class Serializer(object):
     def _create_tn(
         self,
         parent: ET.Element,
-        types: typing.List[str],
+        types: list[str],
     ) -> None:
         main_type = types[0]
         ref_id = self.tn.get(main_type, None)
@@ -851,9 +868,9 @@ class Serializer(object):
     def _create_obj(
         self,
         parent: ET.Element,
-        obj: typing.Any,
-        key: typing.Optional[str] = None,
-        meta: typing.Optional[ObjectMeta] = None,
+        obj: t.Any,
+        key: str | None = None,
+        meta: ObjectMeta | None = None,
     ) -> None:
         if isinstance(obj, ComplexObject):
             for ref, value in self.obj.items():
@@ -868,11 +885,11 @@ class Serializer(object):
         self.serialize(obj, metadata=meta, parent=parent, clear=False)
 
 
-class TaggedValue(object):
+class TaggedValue:
     def __init__(
         self,
         tag: str,
-        value: typing.Any,
+        value: t.Any,
     ) -> None:
         self.tag = tag
         self.value = value

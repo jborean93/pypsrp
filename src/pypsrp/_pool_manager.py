@@ -9,7 +9,10 @@ import types
 import typing as t
 
 import requests.adapters
-from requests.packages.urllib3.util.retry import Retry
+
+# requests.packages.urllib3 is just an alias of the urllib3 module that
+# requests depends on. Import it directly so it can be resolved statically.
+from urllib3.util.retry import Retry
 
 T = t.TypeVar("T")
 
@@ -23,8 +26,10 @@ class DisableNewConnectionsContext:
 
     __slots__ = "_contextvar_token"
 
-    _contextvar: t.ClassVar[contextvars.ContextVar] = contextvars.ContextVar("NewConnectionContext")
-    _contextvar_token: contextvars.Token
+    _contextvar: t.ClassVar[contextvars.ContextVar[DisableNewConnectionsContext]] = contextvars.ContextVar(
+        "NewConnectionContext"
+    )
+    _contextvar_token: contextvars.Token[DisableNewConnectionsContext]
 
     @classmethod
     def current(cls) -> DisableNewConnectionsContext | None:
@@ -51,7 +56,6 @@ class DisableNewConnectionsContext:
 
 
 class HTTPSAdapterWithKeyPassword(requests.adapters.HTTPAdapter):
-
     def __init__(
         self,
         *args: t.Any,
@@ -63,12 +67,12 @@ class HTTPSAdapterWithKeyPassword(requests.adapters.HTTPAdapter):
 
     def init_poolmanager(
         self,
-        connections,
-        maxsize,
-        block=False,
-        **pool_kwargs,
-    ):
-        return super().init_poolmanager(
+        connections: int,
+        maxsize: int,
+        block: bool = False,
+        **pool_kwargs: t.Any,
+    ) -> None:
+        super().init_poolmanager(
             connections,
             maxsize,
             block,
@@ -100,23 +104,25 @@ def _wrap(
     return wrapper
 
 
-def _raise_if_connections_disabled():
+def _raise_if_connections_disabled() -> None:
     if DisableNewConnectionsContext.current() is not None:
         raise NewConnectionDisabled()
 
 
-def _create_new_connection_with_failure(connection):
+# The urllib3 pool and connection objects are left untyped, their types live in
+# private urllib3 modules and differ between urllib3 v1 and v2.
+def _create_new_connection_with_failure(connection: t.Any) -> None:
     connection.connect = _wrap(connection.connect, before=_raise_if_connections_disabled)
 
 
-def _create_connection_pool(pool):
+def _create_connection_pool(pool: t.Any) -> None:
     # This is called in the urllib3 pool when a new connection is needed. We
     # wrap it so we can wrap the connect method when a new connection is
     # created.
     pool.ConnectionCls = _wrap(pool.ConnectionCls, after=_create_new_connection_with_failure)
 
 
-def create_request_adapter(  # type: ignore[no-any-unimported]  # requests does not have typing stubs for urllib3
+def create_request_adapter(
     *,
     max_retries: Retry,
     key_password: str | None = None,

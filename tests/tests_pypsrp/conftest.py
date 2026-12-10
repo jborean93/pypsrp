@@ -1,8 +1,10 @@
 import base64
+import collections.abc as c
 import os
 import re
 import struct
 import time
+import typing as t
 import uuid
 import xml.etree.ElementTree as ET
 
@@ -18,8 +20,18 @@ from pypsrp.wsman import NAMESPACES, WSMan
 from . import assert_xml_diff
 
 
-class TransportFake(object):
-    def __init__(self, test_name, server, port, username, password, ssl, path, auth):
+class TransportFake:
+    def __init__(
+        self,
+        test_name: str,
+        server: str,
+        port: int,
+        username: str,
+        password: str,
+        ssl: bool,
+        path: str,
+        auth: str,
+    ) -> None:
         """
         This is a fake transport stub that takes in known requests and responds
         back with the already created response. This is used in cases when a
@@ -37,7 +49,7 @@ class TransportFake(object):
         self.path = path
         self.auth = auth
         self.endpoint = "%s://%s:%d/%s" % ("https" if ssl else "http", server, port, path)
-        self.session = None
+        self.session: None = None
 
         # used in the test only
         for key, value in NAMESPACES.items():
@@ -46,22 +58,22 @@ class TransportFake(object):
         self._uuid_pattern = re.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
         self._test_name = test_name
         self._msg_counter = 0
-        self._psrp_fragments = {}  # used to store PSRP fragments as they come in
+        self._psrp_fragments: dict[int, dict[str, t.Any]] = {}  # used to store PSRP fragments as they come in
         meta_path = os.path.join(os.path.dirname(__file__), "responses/%s.yml" % test_name)
 
         if os.path.exists(meta_path):
             with open(meta_path, "rb") as o:
-                self._test_meta = yaml.load(o, Loader=yaml.SafeLoader)
+                self._test_meta: dict[str, t.Any] = yaml.load(o, Loader=yaml.SafeLoader)
         else:
             raise Exception("Test metadata yml file does not exist at %s" % meta_path)
 
         self._test_msg_key = "messages"
 
-    def close(self):
+    def close(self) -> None:
         return
 
-    def send(self, message, *args, **kwargs):
-        current_msg = self._test_meta[self._test_msg_key][self._msg_counter]
+    def send(self, message: bytes, *_args: t.Any, **_kwargs: t.Any) -> str:
+        current_msg: dict[str, t.Any] = self._test_meta[self._test_msg_key][self._msg_counter]
         actual = self._normalise_xml(message, generify=False, psrp_fragment_type="actual")
         expected = self._normalise_xml(
             current_msg["request"], overrides=current_msg.get("overrides", None), psrp_fragment_type="expected"
@@ -79,7 +91,7 @@ class TransportFake(object):
             if not details["end"]:
                 continue
 
-            fragment_ids = list(details["actual"].keys())
+            fragment_ids: list[int] = list(details["actual"].keys())
             fragment_ids.sort()
 
             actual_obj = b""
@@ -88,11 +100,11 @@ class TransportFake(object):
                 actual_obj += details["actual"][i]
                 expected_obj += details["expected"][i]
 
-            actual_destination = struct.unpack("<I", actual_obj[:4])[0]
-            actual_message_type = struct.unpack("<I", actual_obj[4:8])[0]
+            actual_destination: int = struct.unpack("<I", actual_obj[:4])[0]
+            actual_message_type: int = struct.unpack("<I", actual_obj[4:8])[0]
             actual_message = self._normalise_xml(actual_obj[40:], generify=False)
-            expected_destination = struct.unpack("<I", expected_obj[:4])[0]
-            expected_message_type = struct.unpack("<I", expected_obj[4:8])[0]
+            expected_destination: int = struct.unpack("<I", expected_obj[:4])[0]
+            expected_message_type: int = struct.unpack("<I", expected_obj[4:8])[0]
             expected_message = self._normalise_xml(expected_obj[40:], generify=False)
 
             assert actual_destination == expected_destination
@@ -101,8 +113,8 @@ class TransportFake(object):
             # Only do the XML compare if the message had data, otherwise just
             # compare the actual values
             failure_msg = (
-                "PSRP Message object %d for test %s does not match "
-                "expectation\nActual:    %s\nExpected: %s" % (obj_id, self._test_name, actual_message, expected_message)
+                "PSRP Message object %d for test %s does not match expectation\nActual:    %s\nExpected: %s"
+                % (obj_id, self._test_name, actual_message, expected_message)
             )
             assert_xml_diff(actual_message, expected_message, msg=failure_msg)
 
@@ -128,7 +140,13 @@ class TransportFake(object):
 
         return response
 
-    def _normalise_xml(self, xml, generify=True, overrides=None, psrp_fragment_type=None):
+    def _normalise_xml(
+        self,
+        xml: t.Any,
+        generify: bool = True,
+        overrides: list[dict[str, t.Any]] | None = None,
+        psrp_fragment_type: str | None = None,
+    ) -> t.Any:
         if not xml:
             return xml
 
@@ -147,6 +165,7 @@ class TransportFake(object):
 
             for override in overrides:
                 override_element = xml_obj.find(override["path"], NAMESPACES)
+                assert override_element is not None
                 if override.get("text"):
                     override_element.text = override["text"]
                 attributes = override.get("attributes", {})
@@ -187,7 +206,7 @@ class TransportFake(object):
 
         return to_string(ET.tostring(xml_obj, encoding="utf-8"))
 
-    def _simplify_namespaces(self, namespaces, element):
+    def _simplify_namespaces(self, namespaces: t.Any, element: t.Any) -> ET.Element:
         namespaces.update(element.nsmap)
 
         tag_details = element.tag.split("}", 1)
@@ -211,7 +230,8 @@ class TransportFake(object):
 
         return new_element
 
-    def _generify_fragment(self, fragment, fragment_type):
+    def _generify_fragment(self, fragment: str | None, fragment_type: str) -> str:
+        assert fragment is not None
         f_data = base64.b64decode(fragment)
         new_value = b""
         idx = 0
@@ -219,11 +239,11 @@ class TransportFake(object):
         while idx < len(f_data):
             frag = Fragment.unpack(f_data[idx:])[0]
 
-            length = struct.unpack(">I", f_data[idx + 17 : idx + 21])[0]
+            length: int = struct.unpack(">I", f_data[idx + 17 : idx + 21])[0]
             m_data = f_data[idx + 21 : idx + length + 21]
 
             # We store the fragments for later comparison
-            fragment_buffer = self._psrp_fragments.get(frag.object_id, None)
+            fragment_buffer: dict[str, t.Any] | None = self._psrp_fragments.get(frag.object_id, None)
             if fragment_buffer is None:
                 fragment_buffer = {"actual": {}, "expected": {}, "end": False}
                 self._psrp_fragments[frag.object_id] = fragment_buffer
@@ -240,13 +260,13 @@ class TransportFake(object):
 
 
 @pytest.fixture(scope="function")
-def wsman_conn(request, monkeypatch):
-    test_params = request.param
+def wsman_conn(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> c.Iterator[WSMan]:
+    test_params: t.Any = request.param
     if not isinstance(test_params, list) or len(test_params) != 2:
         raise Exception("Cannot run winrm_transport fixture without the allow real and test name set")
 
-    allow_real = test_params[0]
-    test_name = test_params[1]
+    allow_real = t.cast(bool, test_params[0])
+    test_name = t.cast(str, test_params[1])
 
     # these need to be set to run against a proper server
     username = os.environ.get("PYPSRP_USERNAME", None)
@@ -270,13 +290,13 @@ def wsman_conn(request, monkeypatch):
         )
     else:
         # Mock out UUID's so they are not a problem when comparing messages
-        def mockuuid():
+        def mockuuid() -> uuid.UUID:
             return uuid.UUID("00000000-0000-0000-0000-000000000000")
 
         monkeypatch.setattr(uuid, "uuid4", mockuuid)
         transport = TransportFake(test_name, "fakehost", port, "username", "password", ssl, "wsman", auth)
         wsman = WSMan("")
-        wsman.transport = transport
+        wsman.transport = t.cast(t.Any, transport)
 
     with wsman:
         yield wsman

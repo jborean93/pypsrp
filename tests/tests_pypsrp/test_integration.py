@@ -1,3 +1,4 @@
+import collections.abc as c
 import os
 
 import pytest
@@ -9,7 +10,7 @@ from pypsrp.wsman import WSMan
 
 
 @pytest.fixture(scope="function")
-def functional_transports():
+def functional_transports() -> c.Iterator[list[WSMan]]:
     """
     This runs the same test over multiple auth providers and on SSL/Without.
     It requires a specific host configuration of the target endpoint and for
@@ -49,7 +50,7 @@ def functional_transports():
 
     # can't really test kerberos in CI so it is missing from this list
     auths = ["negotiate", "ntlm", "credssp"]
-    auths_ssl = [("basic", None)]
+    auths_ssl: list[tuple[str, tuple[str, str, str | None] | None]] = [("basic", None)]
     if cert_dir is not None:
         cert_key_pem = os.path.join(cert_dir, "cert_key.pem")
         cert_pem = os.path.join(cert_dir, "cert.pem")
@@ -61,15 +62,15 @@ def functional_transports():
 
     auths_ssl.extend([(a, None) for a in auths])
 
-    wsmans = []
+    wsmans: list[WSMan] = []
     for auth in auths:
         wsman = WSMan(server, username=username, password=password, ssl=False, auth=auth, port=http_port)
         wsmans.append(wsman)
 
     for auth, cert_info in auths_ssl:
-        cert_key_pem = None
-        cert_pem = None
-        cert_key_password = None
+        cert_key_pem: str | None = None
+        cert_pem: str | None = None
+        cert_key_password: str | None = None
         if cert_info is not None:
             cert_key_pem, cert_pem, cert_key_password = cert_info
 
@@ -89,8 +90,8 @@ def functional_transports():
     yield wsmans
 
 
-class TestPowerShellFunctional(object):
-    def test_winrs(self, functional_transports):
+class TestPowerShellFunctional:
+    def test_winrs(self, functional_transports: list[WSMan]) -> None:
         for wsman in functional_transports:
             with wsman, WinRS(wsman) as shell:
                 process = Process(shell, "echo", ["hi"])
@@ -100,7 +101,7 @@ class TestPowerShellFunctional(object):
                 assert process.stdout == b"hi\r\n"
                 assert process.stderr == b""
 
-    def test_psrp(self, functional_transports):
+    def test_psrp(self, functional_transports: list[WSMan]) -> None:
         for wsman in functional_transports:
             with wsman, RunspacePool(wsman) as pool:
                 pool.exchange_keys()
@@ -115,8 +116,8 @@ class TestPowerShellFunctional(object):
 
                 ps.add_statement().add_script(
                     "[System.Runtime.InteropServices.marshal]"
-                    "::PtrToStringAuto([System.Runtime.InteropServices.marshal]"
-                    "::SecureStringToBSTR($password))"
+                    + "::PtrToStringAuto([System.Runtime.InteropServices.marshal]"
+                    + "::SecureStringToBSTR($password))"
                 )
                 ps.add_statement().add_cmdlet("ConvertTo-SecureString")
                 ps.add_parameter("String", "host secret")
@@ -136,7 +137,7 @@ class TestPowerShellFunctional(object):
             assert actual[2] == "host secret"
             assert str(ps.streams.verbose[0]) == large_string
 
-    def test_psrp_jea(self, functional_transports):
+    def test_psrp_jea(self, functional_transports: list[WSMan]) -> None:
         for wsman in functional_transports:
             with wsman, RunspacePool(wsman, configuration_name="JEARole") as pool:
                 ps = PowerShell(pool)
@@ -150,8 +151,9 @@ class TestPowerShellFunctional(object):
             assert len(actual) == 1
             assert actual[0].property_sets[0].adapted_properties["Value"] == "true"
             assert (
-                str(ps.streams.error[0]) == "The term 'Set-Item' is not recognized as the name of a "
-                "cmdlet, function, script file, or operable program. Check "
-                "the spelling of the name, or if a path was included, "
-                "verify that the path is correct and try again."
+                str(ps.streams.error[0])
+                == "The term 'Set-Item' is not recognized as the name of a "
+                + "cmdlet, function, script file, or operable program. Check "
+                + "the spelling of the name, or if a path was included, "
+                + "verify that the path is correct and try again."
             )

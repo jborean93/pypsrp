@@ -1,9 +1,15 @@
 # Copyright: (c) 2018, Jordan Borean (@jborean93) <jborean93@gmail.com>
 # MIT License (see LICENSE or https://opensource.org/licenses/MIT)
 
+# Serializer is only imported for type annotations but serializer.py imports
+# this module at runtime, the cycle is benign.
+# pyright: reportImportCycles=false
+
+from __future__ import annotations
+
 import logging
 import struct
-import typing
+import typing as t
 import uuid
 import warnings
 import xml.etree.ElementTree as ET
@@ -28,19 +34,19 @@ from pypsrp.complex_objects import (
 )
 from pypsrp.exceptions import SerializationError
 
-if typing.TYPE_CHECKING:
+if t.TYPE_CHECKING:
     from pypsrp.serializer import Serializer
 
 log = logging.getLogger(__name__)
 
 
-class Destination(object):
+class Destination:
     # The destination of a PSRP message
     CLIENT = 0x00000001
     SERVER = 0x00000002
 
 
-class MessageType(object):
+class MessageType:
     """
     [MS-PSRP] 2.2.1 PowerShell Remoting Protocol Message - MessageType
     https://msdn.microsoft.com/en-us/library/dd303832.aspx
@@ -81,14 +87,14 @@ class MessageType(object):
     PIPELINE_HOST_RESPONSE = 0x00041101
 
 
-class Message(object):
+class Message:
     def __init__(
         self,
         destination: int,
-        rpid: typing.Optional[str],
-        pid: typing.Optional[str],
-        data: typing.Union[ComplexObject, "PipelineOutput", "PublicKeyRequest"],
-        serializer: "Serializer",
+        rpid: str | None,
+        pid: str | None,
+        data: ComplexObject | PipelineOutput | PublicKeyRequest,
+        serializer: Serializer,
     ):
         """
         [MS-PSRP] 2.2.1 PowerShell Remoting Protocol Message
@@ -104,7 +110,8 @@ class Message(object):
             when packing
         """
         self.destination = destination
-        self.message_type = data.MESSAGE_TYPE  # type: ignore[union-attr]  # There's no special type right now
+        # Every PSRP message class defines MESSAGE_TYPE but the ComplexObject base type does not.
+        self.message_type: int = data.MESSAGE_TYPE  # pyright: ignore[reportAttributeAccessIssue]
 
         empty_uuid = uuid.UUID(bytes=b"\x00" * 16)
         self.rpid = uuid.UUID(rpid) if rpid is not None else empty_uuid
@@ -113,17 +120,18 @@ class Message(object):
         self._serializer = serializer
 
     def pack(self) -> bytes:
-        msg: typing.Union[ET.Element, bytes]
+        msg: ET.Element | bytes
         if self.message_type == MessageType.PUBLIC_KEY_REQUEST:
             msg = ET.Element("S")
         elif self.message_type == MessageType.END_OF_PIPELINE_INPUT:
             msg = b""
         elif self.message_type == MessageType.PIPELINE_INPUT:
-            pipeline_input = typing.cast(PipelineInput, self.data)
+            pipeline_input = t.cast(PipelineInput, self.data)
             serialized_input = self._serializer.serialize(pipeline_input.data)
             msg = serialized_input if serialized_input is not None else b""
         elif self.message_type == MessageType.CONNECT_RUNSPACEPOOL and (
-            self.data.min_runspaces is None and self.data.max_runspaces is None  # type: ignore[union-attr] # Checked with message_type
+            t.cast(ConnectRunspacePool, self.data).min_runspaces is None
+            and t.cast(ConnectRunspacePool, self.data).max_runspaces is None
         ):
             msg = ET.Element("S")
         else:
@@ -149,8 +157,8 @@ class Message(object):
     @staticmethod
     def unpack(
         data: bytes,
-        serializer: "Serializer",
-    ) -> "Message":
+        serializer: Serializer,
+    ) -> Message:
         destination = struct.unpack("<I", data[0:4])[0]
         message_type = struct.unpack("<I", data[4:8])[0]
         rpid = str(uuid.UUID(bytes_le=data[8:24]))
@@ -201,7 +209,7 @@ class Message(object):
         # PIPELINE_OUTPUT is a weird one, it contains the actual output objects
         # not encapsulated so we set it to a dynamic object and the serializer
         # will work out what is best
-        message: typing.Union[ComplexObject, "PipelineOutput", "PublicKeyRequest"]
+        message: ComplexObject | PipelineOutput | PublicKeyRequest
         if message_type == MessageType.PIPELINE_OUTPUT:
             # try to deserialize using our known objects, if that fails then
             # we want to get a generic object at least but raise a warning
@@ -233,10 +241,10 @@ class SessionCapability(ComplexObject):
 
     def __init__(
         self,
-        protocol_version: typing.Optional[str] = None,
-        ps_version: typing.Optional[str] = None,
-        serialization_version: typing.Optional[str] = None,
-        time_zone: typing.Optional[bytes] = None,
+        protocol_version: str | None = None,
+        ps_version: str | None = None,
+        serialization_version: str | None = None,
+        time_zone: bytes | None = None,
     ) -> None:
         """
         [MS-PSRP] 2.2.2.1 SESSION_CAPABILITY Message
@@ -248,7 +256,7 @@ class SessionCapability(ComplexObject):
         :param time_zone: Time Zone information of the host, should be a byte
             string
         """
-        super(SessionCapability, self).__init__()
+        super().__init__()
         self._extended_properties = (
             ("protocol_version", ObjectMeta("Version", name="protocolversion")),
             ("ps_version", ObjectMeta("Version", name="PSVersion")),
@@ -266,12 +274,12 @@ class InitRunspacePool(ComplexObject):
 
     def __init__(
         self,
-        min_runspaces: typing.Optional[int] = None,
-        max_runspaces: typing.Optional[int] = None,
-        thread_options: typing.Optional[PSThreadOptions] = None,
-        apartment_state: typing.Optional[ApartmentState] = None,
-        host_info: typing.Optional[HostInfo] = None,
-        application_arguments: typing.Optional[typing.Dict] = None,
+        min_runspaces: int | None = None,
+        max_runspaces: int | None = None,
+        thread_options: PSThreadOptions | None = None,
+        apartment_state: ApartmentState | None = None,
+        host_info: HostInfo | None = None,
+        application_arguments: dict[str, t.Any] | None = None,
     ) -> None:
         """
         [MS-PSRP] 2.2.2.2 INIT_RUNSPACEPOOL Message
@@ -285,7 +293,7 @@ class InitRunspacePool(ComplexObject):
         :param application_arguments: Application arguments provided by a
             higher layer, stored in the $PSSenderInfo variable in the pool
         """
-        super(InitRunspacePool, self).__init__()
+        super().__init__()
         self._extended_properties = (
             ("min_runspaces", ObjectMeta("I32", name="MinRunspaces")),
             ("max_runspaces", ObjectMeta("I32", name="MaxRunspaces")),
@@ -317,7 +325,7 @@ class PublicKey(ComplexObject):
 
     def __init__(
         self,
-        public_key: typing.Optional[str] = None,
+        public_key: str | None = None,
     ) -> None:
         """
         [MS-PSRP] 2.2.2.3 PUBLIC_KEY Message
@@ -326,7 +334,7 @@ class PublicKey(ComplexObject):
         :param public_key: The Base64 encoding of the public key in the PKCS1
             format.
         """
-        super(PublicKey, self).__init__()
+        super().__init__()
         self._extended_properties = (("public_key", ObjectMeta("S", name="PublicKey")),)
         self.public_key = public_key
 
@@ -334,7 +342,7 @@ class PublicKey(ComplexObject):
 class EncryptedSessionKey(ComplexObject):
     MESSAGE_TYPE = MessageType.ENCRYPTED_SESSION_KEY
 
-    def __init__(self, session_key=None):
+    def __init__(self, session_key: str | None = None) -> None:
         """
         [MS-PSRP] 2.2.2.4 ENCRYPTED_SESSION_KEY Message
         https://msdn.microsoft.com/en-us/library/dd644930.aspx
@@ -343,12 +351,12 @@ class EncryptedSessionKey(ComplexObject):
             encrypted using the public key from the PUBLIC_KEY message using
             the RSAES-PKCS-v1_5 encryption scheme and then Base64 formatted.
         """
-        super(EncryptedSessionKey, self).__init__()
+        super().__init__()
         self._extended_properties = (("session_key", ObjectMeta("S", name="EncryptedSessionKey")),)
         self.session_key = session_key
 
 
-class PublicKeyRequest(object):
+class PublicKeyRequest:
     MESSAGE_TYPE = MessageType.PUBLIC_KEY_REQUEST
 
     def __init__(self) -> None:
@@ -356,7 +364,7 @@ class PublicKeyRequest(object):
         [MS-PSRP] 2.2.2.5 PUBLIC_KEY_REQUEST Message
         https://msdn.microsoft.com/en-us/library/dd644906.aspx
         """
-        super(PublicKeyRequest, self).__init__()
+        super().__init__()
 
 
 class SetMaxRunspaces(ComplexObject):
@@ -364,8 +372,8 @@ class SetMaxRunspaces(ComplexObject):
 
     def __init__(
         self,
-        max_runspaces: typing.Optional[int] = None,
-        ci: typing.Optional[int] = None,
+        max_runspaces: int | None = None,
+        ci: int | None = None,
     ) -> None:
         """
         [MS-PSRP] 2.2.2.6 SET_MAX_RUNSPACES Message
@@ -374,7 +382,7 @@ class SetMaxRunspaces(ComplexObject):
         :param max_runspaces: The maximum number of runspaces
         :param ci: The ci identifier for the CI table
         """
-        super(SetMaxRunspaces, self).__init__()
+        super().__init__()
         self._extended_properties = (
             ("max_runspaces", ObjectMeta("I32", name="MaxRunspaces")),
             ("ci", ObjectMeta("I64", name="CI")),
@@ -388,8 +396,8 @@ class SetMinRunspaces(ComplexObject):
 
     def __init__(
         self,
-        min_runspaces: typing.Optional[int] = None,
-        ci: typing.Optional[int] = None,
+        min_runspaces: int | None = None,
+        ci: int | None = None,
     ) -> None:
         """
         [MS-PSRP] 2.2.2.7 SET_MIN_RUNSPACES Message
@@ -398,7 +406,7 @@ class SetMinRunspaces(ComplexObject):
         :param max_runspaces: The minimum number of runspaces
         :param ci: The ci identifier for the CI table
         """
-        super(SetMinRunspaces, self).__init__()
+        super().__init__()
         self._extended_properties = (
             ("min_runspaces", ObjectMeta("I32", name="MinRunspaces")),
             ("ci", ObjectMeta("I64", name="CI")),
@@ -410,7 +418,7 @@ class SetMinRunspaces(ComplexObject):
 class RunspaceAvailability(ComplexObject):
     MESSAGE_TYPE = MessageType.RUNSPACE_AVAILABILITY
 
-    def __init__(self, response=None, ci=None):
+    def __init__(self, response: bool | int | None = None, ci: int | None = None) -> None:
         """
         [MS-PSRP] 2.2.2.8 RUNSPACE_AVAILABILITY Message
         https://msdn.microsoft.com/en-us/library/dd359229.aspx
@@ -418,7 +426,7 @@ class RunspaceAvailability(ComplexObject):
         :param response: The response from the server
         :param ci: The ci identifier for the CI table
         """
-        super(RunspaceAvailability, self).__init__()
+        super().__init__()
         self._extended_properties = (
             ("response", ObjectMeta(name="SetMinMaxRunspacesResponse")),
             ("ci", ObjectMeta("I64", name="ci")),
@@ -430,7 +438,7 @@ class RunspaceAvailability(ComplexObject):
 class RunspacePoolStateMessage(ComplexObject):
     MESSAGE_TYPE = MessageType.RUNSPACEPOOL_STATE
 
-    def __init__(self, state=None, error_record=None):
+    def __init__(self, state: int | None = None, error_record: ErrorRecord | None = None) -> None:
         """
         [MS-PSRP] 2.2.2.9 RUNSPACEPOOL_STATE Message
         https://msdn.microsoft.com/en-us/library/dd303020.aspx
@@ -438,7 +446,7 @@ class RunspacePoolStateMessage(ComplexObject):
         :param state: The state of the runspace pool
         :param error_record:
         """
-        super(RunspacePoolStateMessage, self).__init__()
+        super().__init__()
         self._extended_properties = (
             ("state", ObjectMeta("I32", name="RunspaceState")),
             ("error_record", ObjectMeta("Obj", optional=True, object=ErrorRecord)),
@@ -452,13 +460,13 @@ class CreatePipeline(ComplexObject):
 
     def __init__(
         self,
-        no_input: typing.Optional[bool] = None,
-        apartment_state: typing.Optional[ApartmentState] = None,
-        remote_stream_options: typing.Optional[RemoteStreamOptions] = None,
-        add_to_history: typing.Optional[bool] = None,
-        host_info: typing.Optional[HostInfo] = None,
-        pipeline: typing.Optional[Pipeline] = None,
-        is_nested: typing.Optional[bool] = None,
+        no_input: bool | None = None,
+        apartment_state: ApartmentState | None = None,
+        remote_stream_options: RemoteStreamOptions | None = None,
+        add_to_history: bool | None = None,
+        host_info: HostInfo | None = None,
+        pipeline: Pipeline | None = None,
+        is_nested: bool | None = None,
     ) -> None:
         """
         [MS-PSRP] 2.2.2.10 CREATE_PIPELINE Message
@@ -474,7 +482,7 @@ class CreatePipeline(ComplexObject):
         :param is_nested: Whether the pipeline is run in nested or
             steppable mode
         """
-        super(CreatePipeline, self).__init__()
+        super().__init__()
         self._extended_properties = (
             ("no_input", ObjectMeta("B", name="NoInput")),
             ("apartment_state", ObjectMeta("Obj", name="ApartmentState", object=ApartmentState)),
@@ -499,7 +507,7 @@ class GetAvailableRunspaces(ComplexObject):
 
     def __init__(
         self,
-        ci: typing.Optional[int] = None,
+        ci: int | None = None,
     ) -> None:
         """
         [MS-PSRP] 2.2.2.11 GET_AVAILABLE_RUNSPACES Message
@@ -507,7 +515,7 @@ class GetAvailableRunspaces(ComplexObject):
 
         :param ci: The ci identifier for the CI table
         """
-        super(GetAvailableRunspaces, self).__init__()
+        super().__init__()
         self._extended_properties = (("ci", ObjectMeta("I64", name="ci")),)
         self.ci = ci
 
@@ -517,15 +525,15 @@ class UserEvent(ComplexObject):
 
     def __init__(
         self,
-        event_id=None,
-        source_id=None,
-        time=None,
-        sender=None,
-        args=None,
-        data=None,
-        computer=None,
-        runspace_id=None,
-    ):
+        event_id: int | None = None,
+        source_id: str | None = None,
+        time: str | None = None,
+        sender: t.Any = None,
+        args: t.Any = None,
+        data: t.Any = None,
+        computer: str | None = None,
+        runspace_id: uuid.UUID | None = None,
+    ) -> None:
         """
         [MS-PSRP] 2.2.2.12 USER_EVENT Message
         https://msdn.microsoft.com/en-us/library/dd359395.aspx
@@ -539,7 +547,7 @@ class UserEvent(ComplexObject):
         :param computer:
         :param runspace_id:
         """
-        super(UserEvent, self).__init__()
+        super().__init__()
         self._extended_properties = (
             ("event_id", ObjectMeta("I32", name="PSEventArgs.EventIdentifier")),
             ("source_id", ObjectMeta("S", name="PSEventArgs.SourceIdentifier")),
@@ -563,14 +571,14 @@ class UserEvent(ComplexObject):
 class ApplicationPrivateData(ComplexObject):
     MESSAGE_TYPE = MessageType.APPLICATION_PRIVATE_DATA
 
-    def __init__(self, data=None):
+    def __init__(self, data: dict[str, t.Any] | None = None) -> None:
         """
         [MS-PSRP] 2.2.2.13 APPLICATION_PRIVATE_DATA Message
         https://msdn.microsoft.com/en-us/library/dd644934.aspx
 
         :param data: A dict that contains data to sent to the PowerShell layer
         """
-        super(ApplicationPrivateData, self).__init__()
+        super().__init__()
         self._extended_properties = (("data", DictionaryMeta(name="ApplicationPrivateData")),)
         self.data = data
 
@@ -580,10 +588,10 @@ class GetCommandMetadata(ComplexObject):
 
     def __init__(
         self,
-        names: typing.Optional[typing.List[str]] = None,
-        command_type: typing.Optional[int] = None,
-        namespace: typing.Optional[typing.List[str]] = None,
-        argument_list: typing.Optional[typing.List] = None,
+        names: list[str] | None = None,
+        command_type: int | None = None,
+        namespace: list[str] | None = None,
+        argument_list: list[t.Any] | None = None,
     ) -> None:
         """
         [MS-PSRP] 2.2.2.14 GET_COMMAND_METADATA Message
@@ -594,7 +602,7 @@ class GetCommandMetadata(ComplexObject):
         :param namespace:
         :param argument_list:
         """
-        super(GetCommandMetadata, self).__init__()
+        super().__init__()
         self._extended_properties = (
             (
                 "names",
@@ -617,7 +625,12 @@ class GetCommandMetadata(ComplexObject):
 class RunspacePoolHostCall(ComplexObject):
     MESSAGE_TYPE = MessageType.RUNSPACEPOOL_HOST_CALL
 
-    def __init__(self, ci=None, mi=None, mp=None):
+    def __init__(
+        self,
+        ci: int | None = None,
+        mi: HostMethodIdentifier | None = None,
+        mp: list[t.Any] | None = None,
+    ) -> None:
         """
         [MS-PSRP] 2.2.2.15 RUNSPACE_HOST_CALL Message
         https://msdn.microsoft.com/en-us/library/dd340830.aspx
@@ -626,7 +639,7 @@ class RunspacePoolHostCall(ComplexObject):
         :param mi:
         :param mp:
         """
-        super(RunspacePoolHostCall, self).__init__()
+        super().__init__()
         self._extended_properties = (
             ("ci", ObjectMeta("I64", name="ci")),
             ("mi", ObjectMeta("Obj", name="mi", object=HostMethodIdentifier)),
@@ -640,7 +653,13 @@ class RunspacePoolHostCall(ComplexObject):
 class RunspacePoolHostResponse(ComplexObject):
     MESSAGE_TYPE = MessageType.RUNSPACEPOOL_HOST_RESPONSE
 
-    def __init__(self, ci=None, mi=None, mr=None, me=None):
+    def __init__(
+        self,
+        ci: int | None = None,
+        mi: HostMethodIdentifier | None = None,
+        mr: t.Any = None,
+        me: ErrorRecord | None = None,
+    ) -> None:
         """
         [MS-PSRP] 2.2.2.16 RUNSPACEPOOL_HOST_RESPONSE Message
         https://msdn.microsoft.com/en-us/library/dd358453.aspx
@@ -650,7 +669,7 @@ class RunspacePoolHostResponse(ComplexObject):
         :param mr:
         :param me:
         """
-        super(RunspacePoolHostResponse, self).__init__()
+        super().__init__()
         self._extended_properties = (
             ("ci", ObjectMeta("I64", name="ci")),
             ("mi", ObjectMeta("Obj", name="mi", object=HostMethodIdentifier)),
@@ -668,7 +687,7 @@ class PipelineInput(ComplexObject):
 
     def __init__(
         self,
-        data: typing.Any = None,
+        data: t.Any = None,
     ) -> None:
         """
         [MS-PSRP] 2.2.2.17 PIPELINE_INPUT Message
@@ -676,7 +695,7 @@ class PipelineInput(ComplexObject):
 
         :param data: The data to serialize and send as the input
         """
-        super(PipelineInput, self).__init__()
+        super().__init__()
         self.data = data
 
 
@@ -688,41 +707,41 @@ class EndOfPipelineInput(ComplexObject):
         [MS-PSRP] 2.2.2.18 END_OF_PIPELINE_INPUT Message
         https://msdn.microsoft.com/en-us/library/dd342785.aspx
         """
-        super(EndOfPipelineInput, self).__init__()
+        super().__init__()
 
 
-class PipelineOutput(object):
+class PipelineOutput:
     MESSAGE_TYPE = MessageType.PIPELINE_OUTPUT
 
     def __init__(
         self,
-        data: typing.Any = None,
+        data: t.Any = None,
     ) -> None:
         """
         [MS-PSRP] 2.2.2.19 PIPELINE_OUTPUT Message
         https://msdn.microsoft.com/en-us/library/dd357371.aspx
         """
-        super(PipelineOutput, self).__init__()
+        super().__init__()
         self.data = data
 
 
 class ErrorRecordMessage(ErrorRecord):
     MESSAGE_TYPE = MessageType.ERROR_RECORD
 
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: t.Any) -> None:
         """
         [MS-PSRP] 2.2.2.20 ERROR_RECORD Message
         https://msdn.microsoft.com/en-us/library/dd342423.aspx
 
         :param kwargs:
         """
-        super(ErrorRecordMessage, self).__init__(**kwargs)
+        super().__init__(**kwargs)
 
 
 class PipelineState(ComplexObject):
     MESSAGE_TYPE = MessageType.PIPELINE_STATE
 
-    def __init__(self, state=None, error_record=None):
+    def __init__(self, state: int | None = None, error_record: ErrorRecordMessage | None = None) -> None:
         """
         [MS-PSRP] 2.2.2.21 PIPELINE_STATE Message
         https://msdn.microsoft.com/en-us/library/dd304923.aspx
@@ -730,7 +749,7 @@ class PipelineState(ComplexObject):
         :param state: The state of the pipeline
         :param error_record:
         """
-        super(PipelineState, self).__init__()
+        super().__init__()
         self._extended_properties = (
             ("state", ObjectMeta("I32", name="PipelineState")),
             ("error_record", ObjectMeta("Obj", name="ExceptionAsErrorRecord", optional=True)),
@@ -742,36 +761,36 @@ class PipelineState(ComplexObject):
 class DebugRecord(InformationalRecord):
     MESSAGE_TYPE = MessageType.DEBUG_RECORD
 
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: t.Any) -> None:
         """
         [MS-PSRP] 2.2.2.22 DEBUG_RECORD Message
         https://msdn.microsoft.com/en-us/library/dd340758.aspx
         """
-        super(DebugRecord, self).__init__(**kwargs)
+        super().__init__(**kwargs)
         self._types.insert(0, "System.Management.Automation.DebugRecord")
 
 
 class VerboseRecord(InformationalRecord):
     MESSAGE_TYPE = MessageType.VERBOSE_RECORD
 
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: t.Any) -> None:
         """
         [MS-PSRP] 2.2.2.23 VERBOSE_RECORD Message
         https://msdn.microsoft.com/en-us/library/dd342930.aspx
         """
-        super(VerboseRecord, self).__init__(**kwargs)
+        super().__init__(**kwargs)
         self._types.insert(0, "System.Management.Automation.VerboseRecord")
 
 
 class WarningRecord(InformationalRecord):
     MESSAGE_TYPE = MessageType.WARNING_RECORD
 
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: t.Any) -> None:
         """
         [MS-PSRP] 2.2.2.24 WARNING_RECORD Message
         https://msdn.microsoft.com/en-us/library/dd303590.aspx
         """
-        super(WarningRecord, self).__init__(**kwargs)
+        super().__init__(**kwargs)
         self._types.insert(0, "System.Management.Automation.WarningRecord")
 
 
@@ -780,22 +799,22 @@ class ProgressRecord(ComplexObject):
 
     def __init__(
         self,
-        activity=None,
-        activity_id=None,
-        description=None,
-        current_operation=None,
-        parent_activity_id=None,
-        percent_complete=None,
-        progress_type=None,
-        seconds_remaining=None,
-    ):
+        activity: str | None = None,
+        activity_id: int | None = None,
+        description: str | None = None,
+        current_operation: str | None = None,
+        parent_activity_id: int | None = None,
+        percent_complete: int | None = None,
+        progress_type: ProgressRecordType | None = None,
+        seconds_remaining: int | None = None,
+    ) -> None:
         """
         [MS-PSRP] 2.2.2.25 PROGRESS_RECORD Message
         https://msdn.microsoft.com/en-us/library/dd340751.aspx
 
         :param kwargs:
         """
-        super(ProgressRecord, self).__init__()
+        super().__init__()
         self._extended_properties = (
             ("activity", ObjectMeta("S", name="Activity")),
             ("activity_id", ObjectMeta("I32", name="ActivityId")),
@@ -821,17 +840,17 @@ class InformationRecord(ComplexObject):
 
     def __init__(
         self,
-        message_data=None,
-        source=None,
-        time_generated=None,
-        tags=None,
-        user=None,
-        computer=None,
-        pid=None,
-        native_thread_id=None,
-        managed_thread_id=None,
-        write_information_stream=None,
-    ):
+        message_data: t.Any = None,
+        source: str | None = None,
+        time_generated: str | None = None,
+        tags: list[str] | None = None,
+        user: str | None = None,
+        computer: str | None = None,
+        pid: int | None = None,
+        native_thread_id: int | None = None,
+        managed_thread_id: int | None = None,
+        write_information_stream: bool | None = None,
+    ) -> None:
         """
         [MS-PSRP] 2.2.2.26 INFORMATION_RECORD Message
         https://msdn.microsoft.com/en-us/library/mt224023.aspx
@@ -840,7 +859,7 @@ class InformationRecord(ComplexObject):
 
         :param kwargs:
         """
-        super(InformationRecord, self).__init__()
+        super().__init__()
         self._types = ["System.Management.Automation.InformationRecord", "System.Object"]
         self._extended_properties = (
             ("message_data", ObjectMeta(name="MessageData")),
@@ -887,8 +906,8 @@ class ConnectRunspacePool(ComplexObject):
 
     def __init__(
         self,
-        min_runspaces: typing.Optional[int] = None,
-        max_runspaces: typing.Optional[int] = None,
+        min_runspaces: int | None = None,
+        max_runspaces: int | None = None,
     ) -> None:
         """
         [MS-PSRP] 2.2.2.29 CONNECT_RUNSPACEPOOL Message
@@ -897,7 +916,7 @@ class ConnectRunspacePool(ComplexObject):
         :param min_runspaces:
         :param max_runspaces:
         """
-        super(ConnectRunspacePool, self).__init__()
+        super().__init__()
         self._extended_properties = (
             ("min_runspaces", ObjectMeta("I32", name="MinRunspaces", optional=True)),
             ("max_runspaces", ObjectMeta("I32", name="MaxRunspaces", optional=True)),
@@ -909,7 +928,7 @@ class ConnectRunspacePool(ComplexObject):
 class RunspacePoolInitData(ComplexObject):
     MESSAGE_TYPE = MessageType.RUNSPACEPOOL_INIT_DATA
 
-    def __init__(self, min_runspaces=None, max_runspaces=None):
+    def __init__(self, min_runspaces: int | None = None, max_runspaces: int | None = None) -> None:
         """
         [MS-PSRP] 2.2.2.30 RUNSPACEPOOL_INIT_DATA Message
         https://msdn.microsoft.com/en-us/library/hh537788.aspx
@@ -917,7 +936,7 @@ class RunspacePoolInitData(ComplexObject):
         :param min_runspaces:
         :param max_runspaces:
         """
-        super(RunspacePoolInitData, self).__init__()
+        super().__init__()
         self._extended_properties = (
             ("min_runspaces", ObjectMeta("I32", name="MinRunspaces")),
             ("max_runspaces", ObjectMeta("I32", name="MaxRunspaces")),
@@ -931,7 +950,7 @@ class ResetRunspaceState(ComplexObject):
 
     def __init__(
         self,
-        ci: typing.Optional[int] = None,
+        ci: int | None = None,
     ) -> None:
         """
         [MS-PSRP] 2.2.2.31 RESET_RUNSPACE_STATE Message
@@ -939,6 +958,6 @@ class ResetRunspaceState(ComplexObject):
 
         :param ci: The call identifier
         """
-        super(ResetRunspaceState, self).__init__()
+        super().__init__()
         self._extended_properties = (("ci", ObjectMeta("I64", name="ci")),)
         self.ci = ci

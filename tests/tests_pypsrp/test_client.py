@@ -4,6 +4,7 @@ import tempfile
 from collections import OrderedDict
 
 import pytest
+from pytest_mock import MockerFixture
 
 from pypsrp._utils import to_unicode
 from pypsrp.client import Client
@@ -12,8 +13,8 @@ from pypsrp.powershell import PSDataStreams
 from pypsrp.wsman import WSMan
 
 
-class TestClient(object):
-    def _get_client(self, wsman):
+class TestClient:
+    def _get_client(self, wsman: WSMan) -> Client:
         # the connection object was already created as part of test fixture
         # we need to apply it to the Client object and set the values so the
         # test will work with existing responses
@@ -22,7 +23,7 @@ class TestClient(object):
         return client
 
     @pytest.mark.parametrize("wsman_conn", [[True, "test_client_copy_file"]], indirect=True)
-    def test_client_copy_file(self, wsman_conn):
+    def test_client_copy_file(self, wsman_conn: WSMan) -> None:
         client = self._get_client(wsman_conn)
         test_string = b"abcdefghijklmnopqrstuvwxyz"
 
@@ -47,7 +48,7 @@ class TestClient(object):
             client.execute_cmd("powershell Remove-Item -Path '%s'" % actual)
 
     @pytest.mark.parametrize("wsman_conn", [[True, "test_client_copy_file_empty"]], indirect=True)
-    def test_client_copy_file_empty(self, wsman_conn):
+    def test_client_copy_file_empty(self, wsman_conn: WSMan) -> None:
         client = self._get_client(wsman_conn)
 
         temp_file, path = tempfile.mkstemp()
@@ -74,7 +75,9 @@ class TestClient(object):
         [[False, "test_client_copy_file_really_large"]],
         indirect=True,
     )
-    def test_client_copy_file_really_large(self, wsman_conn, monkeypatch, mocker):
+    def test_client_copy_file_really_large(
+        self, wsman_conn: WSMan, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture
+    ) -> None:
         # in a mocked context the calculated size differs on a few variables
         # we will mock out that call and return the ones used in our existing
         # responses
@@ -98,7 +101,9 @@ class TestClient(object):
         assert actual == "C:\\Users\\vagrant\\Documents\\test_file"
 
     @pytest.mark.parametrize("wsman_conn", [[True, "test_client_copy_file_failure"]], indirect=True)
-    def test_client_copy_file_failure(self, wsman_conn, monkeypatch, mocker):
+    def test_client_copy_file_failure(
+        self, wsman_conn: WSMan, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture
+    ) -> None:
         # set to a hash that is not the actual to verify the script will
         # fail in a hash mismatch scenario
         mock_hash = mocker.MagicMock()
@@ -112,7 +117,7 @@ class TestClient(object):
         try:
             os.write(temp_file, test_string)
             with pytest.raises(WinRMError) as err:
-                actual = client.copy(path, "test_file")
+                client.copy(path, "test_file")
             expected_err = (
                 "Failed to copy file: Transport failure, hash mismatch\r\n"
                 "Actual: 32d10c7b8cf96570ca04ce37f2a19d84240d3a89\r\n"
@@ -129,7 +134,7 @@ class TestClient(object):
         [[False, "test_client_copy_file_warning"]],
         indirect=True,
     )
-    def test_client_copy_file_warning(self, wsman_conn):
+    def test_client_copy_file_warning(self, wsman_conn: WSMan) -> None:
         client = self._get_client(wsman_conn)
         test_string = b"abcdefghijklmnopqrstuvwxyz"
 
@@ -138,8 +143,10 @@ class TestClient(object):
             os.write(temp_file, test_string)
             with pytest.warns(
                 Warning,
-                match="Failed to disable MaximumAllowedMemory input size: You cannot call a "
-                "method on a null-valued expression",
+                match=(
+                    "Failed to disable MaximumAllowedMemory input size: "
+                    + "You cannot call a method on a null-valued expression"
+                ),
             ):
                 actual = client.copy(path, "test_file")
             client.execute_cmd("powershell Remove-Item -Path '%s'" % actual)
@@ -153,7 +160,7 @@ class TestClient(object):
         [[False, "test_client_copy_expand_vars"]],
         indirect=True,
     )
-    def test_client_copy_expand_vars(self, wsman_conn):
+    def test_client_copy_expand_vars(self, wsman_conn: WSMan) -> None:
         client = self._get_client(wsman_conn)
         test_string = b"abcdefghijklmnopqrstuvwxyz"
 
@@ -178,7 +185,7 @@ class TestClient(object):
             client.execute_cmd("powershell Remove-Item -Path '%s'" % actual)
 
     @pytest.mark.parametrize("wsman_conn", [[True, "test_client_execute_cmd"]], indirect=True)
-    def test_client_execute_cmd(self, wsman_conn):
+    def test_client_execute_cmd(self, wsman_conn: WSMan) -> None:
         client = self._get_client(wsman_conn)
         actual = client.execute_cmd("dir")
         actual_args = client.execute_cmd("echo abc")
@@ -192,7 +199,7 @@ class TestClient(object):
         assert actual_args[2] == 0
 
     @pytest.mark.parametrize("wsman_conn", [[True, "test_client_execute_cmd_environment"]], indirect=True)
-    def test_client_execute_cmd_environment(self, wsman_conn):
+    def test_client_execute_cmd_environment(self, wsman_conn: WSMan) -> None:
         client = self._get_client(wsman_conn)
 
         env = OrderedDict(
@@ -205,7 +212,10 @@ class TestClient(object):
                 ("hyphen - var", "abc @ 123"),
             ]
         )
-        actual = client.execute_cmd("set", environment=env)
+        actual = client.execute_cmd(
+            "set",
+            environment=env,  # pyright: ignore[reportArgumentType] # Non-str values are stringified at runtime
+        )
         actual_environment = actual[0].splitlines()
         for env_key, env_value in env.items():
             actual_env = next((e for e in actual_environment if e.startswith(env_key)), None)
@@ -213,7 +223,7 @@ class TestClient(object):
             assert actual_env == "%s=%s" % (env_key, env_value)
 
     @pytest.mark.parametrize("wsman_conn", [[True, "test_client_execute_ps"]], indirect=True)
-    def test_client_execute_ps(self, wsman_conn):
+    def test_client_execute_ps(self, wsman_conn: WSMan) -> None:
         client = self._get_client(wsman_conn)
 
         expected_stdout = (
@@ -229,7 +239,7 @@ class TestClient(object):
         assert actual[2] is False
 
     @pytest.mark.parametrize("wsman_conn", [[True, "test_client_execute_ps_environment"]], indirect=True)
-    def test_client_execute_ps_environment(self, wsman_conn):
+    def test_client_execute_ps_environment(self, wsman_conn: WSMan) -> None:
         client = self._get_client(wsman_conn)
 
         env = OrderedDict(
@@ -240,10 +250,13 @@ class TestClient(object):
                 ("double_quote", 'double " quote'),
                 ("single_quote", "single ' quote"),
                 ("hyphen - var", "abc @ 123"),
-                ('_-(){}[]<>*+-/\\?"' "!@#$%^&|;:i,.`~0", '_-(){}[]<>*+-/\\?"' "!@#$%^&|;:i,.`~0"),
+                ('_-(){}[]<>*+-/\\?"!@#$%^&|;:i,.`~0', '_-(){}[]<>*+-/\\?"!@#$%^&|;:i,.`~0'),
             ]
         )
-        actual = client.execute_ps("cmd.exe /c set", environment=env)
+        actual = client.execute_ps(
+            "cmd.exe /c set",
+            environment=env,  # pyright: ignore[reportArgumentType] # Non-str values are stringified at runtime
+        )
         actual_environment = actual[0].splitlines()
         for env_key, env_value in env.items():
             actual_env = next((e for e in actual_environment if e.startswith(env_key)), None)
@@ -251,7 +264,7 @@ class TestClient(object):
             assert actual_env == "%s=%s" % (env_key, env_value)
 
     @pytest.mark.parametrize("wsman_conn", [[True, "test_client_execute_ps_failure"]], indirect=True)
-    def test_client_execute_ps_failure(self, wsman_conn):
+    def test_client_execute_ps_failure(self, wsman_conn: WSMan) -> None:
         client = self._get_client(wsman_conn)
 
         actual = client.execute_ps("Get-ServiceTypo -Name winrm")
@@ -259,10 +272,11 @@ class TestClient(object):
         assert actual[0] == ""
         assert len(actual[1].error) == 1
         assert (
-            str(actual[1].error[0]) == "The term 'Get-ServiceTypo' is not recognized as the name of a "
-            "cmdlet, function, script file, or operable program. Check the "
-            "spelling of the name, or if a path was included, verify that "
-            "the path is correct and try again."
+            str(actual[1].error[0])
+            == "The term 'Get-ServiceTypo' is not recognized as the name of a "
+            + "cmdlet, function, script file, or operable program. Check the "
+            + "spelling of the name, or if a path was included, verify that "
+            + "the path is correct and try again."
         )
         assert actual[2] is True
 
@@ -273,7 +287,7 @@ class TestClient(object):
         [[False, "test_client_fetch_file"]],
         indirect=True,
     )
-    def test_client_fetch_file(self, wsman_conn):
+    def test_client_fetch_file(self, wsman_conn: WSMan) -> None:
         client = self._get_client(wsman_conn)
 
         # file was created with
@@ -299,17 +313,17 @@ class TestClient(object):
                 os.remove(path)
 
     @pytest.mark.parametrize("wsman_conn", [[True, "test_client_fetch_file_fail_dir"]], indirect=True)
-    def test_client_fetch_file_fail_dir(self, wsman_conn):
+    def test_client_fetch_file_fail_dir(self, wsman_conn: WSMan) -> None:
         client = self._get_client(wsman_conn)
         with pytest.raises(WinRMError) as err:
             client.fetch("C:\\Windows", "")
         assert (
-            str(err.value) == "Failed to fetch file C:\\Windows: The path at 'C:\\Windows' is "
-            "a directory, src must be a file"
+            str(err.value)
+            == "Failed to fetch file C:\\Windows: The path at 'C:\\Windows' is a directory, src must be a file"
         )
 
     @pytest.mark.parametrize("wsman_conn", [[True, "test_client_fetch_file_fail_missing"]], indirect=True)
-    def test_client_fetch_file_fail_missing(self, wsman_conn):
+    def test_client_fetch_file_fail_missing(self, wsman_conn: WSMan) -> None:
         client = self._get_client(wsman_conn)
         with pytest.raises(WinRMError) as err:
             client.fetch("C:\\fakefile.txt", "")
@@ -322,7 +336,9 @@ class TestClient(object):
         [[False, "test_client_fetch_file_hash_mismatch"]],
         indirect=True,
     )
-    def test_client_fetch_file_hash_mismatch(self, wsman_conn, monkeypatch, mocker):
+    def test_client_fetch_file_hash_mismatch(
+        self, wsman_conn: WSMan, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture
+    ) -> None:
         # set to a hash that is not the actual to verify the script will
         # fail in a hash mismatch scenario
         mock_hash = mocker.MagicMock()
@@ -335,9 +351,10 @@ class TestClient(object):
         with pytest.raises(WinRMError) as err:
             client.fetch("C:\\temp\\file.txt", "")
         assert (
-            str(err.value) == "Failed to fetch file C:\\temp\\file.txt, hash mismatch\n"
-            "Source: eec729d9a0fa275513bc44a4cb8d4ee973b81e1a\n"
-            "Fetched: c3499c2729730a7f807efb8676a92dcb6f8a3f8f"
+            str(err.value)
+            == "Failed to fetch file C:\\temp\\file.txt, hash mismatch\n"
+            + "Source: eec729d9a0fa275513bc44a4cb8d4ee973b81e1a\n"
+            + "Fetched: c3499c2729730a7f807efb8676a92dcb6f8a3f8f"
         )
 
     @pytest.mark.parametrize(
@@ -347,7 +364,7 @@ class TestClient(object):
         [[False, "test_client_fetch_file_expand_vars"]],
         indirect=True,
     )
-    def test_client_fetch_file_expand_vars(self, wsman_conn):
+    def test_client_fetch_file_expand_vars(self, wsman_conn: WSMan) -> None:
         client = self._get_client(wsman_conn)
 
         # file was created with
@@ -373,9 +390,9 @@ class TestClient(object):
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_sanitise_clixml_with_error(self):
+    def test_sanitise_clixml_with_error(self) -> None:
         clixml_path = os.path.join(os.path.dirname(__file__), "data", "test_sanitise_clixml_with_error.xml")
-        with open(clixml_path, "r") as fd:
+        with open(clixml_path) as fd:
             clixml = fd.read()
 
         expected = (
@@ -392,9 +409,9 @@ class TestClient(object):
         actual = Client.sanitise_clixml(clixml)
         assert actual == expected
 
-    def test_sanitise_clixml_with_no_errors(self):
+    def test_sanitise_clixml_with_no_errors(self) -> None:
         clixml_path = os.path.join(os.path.dirname(__file__), "data", "test_sanitise_clixml_with_no_errors.xml")
-        with open(clixml_path, "r") as fd:
+        with open(clixml_path) as fd:
             clixml = fd.read()
 
         expected = ""
@@ -402,7 +419,7 @@ class TestClient(object):
         actual = Client.sanitise_clixml(clixml)
         assert actual == expected
 
-    def test_sanitise_clixml_not_clixml(self):
+    def test_sanitise_clixml_not_clixml(self) -> None:
         clixml = "stderr line"
         expected = clixml
 

@@ -7,13 +7,20 @@ import ipaddress
 import logging
 import re
 import time
-import typing
+import types
+import typing as t
 import uuid
 import warnings
 import xml.etree.ElementTree as ET
 
 import requests
-from requests.packages.urllib3.util.retry import Retry
+import requests.auth
+import urllib3.exceptions
+from requests.structures import CaseInsensitiveDict
+
+# requests.packages.urllib3 is just an alias of the urllib3 module that
+# requests depends on. Import it directly so it can be resolved statically.
+from urllib3.util.retry import Retry
 
 from pypsrp import _pool_manager
 from pypsrp._utils import get_hostname, to_string, to_unicode
@@ -26,21 +33,31 @@ from pypsrp.exceptions import (
 )
 from pypsrp.negotiate import HTTPNegotiateAuth
 
+if t.TYPE_CHECKING:
+    import requests_credssp
+
 try:
     from requests_credssp import HttpCredSSPAuth
 except ImportError as err:  # pragma: no cover
     _requests_credssp_import_error = "Cannot use CredSSP auth as requests-credssp is not installed: %s" % err
 
-    class HttpCredSSPAuth(object):  # type: ignore[no-redef] # https://github.com/python/mypy/issues/1153
-        def __init__(self, *args, **kwargs):
+    class _HttpCredSSPAuthMissing:
+        def __init__(self, *args: t.Any, **kwargs: t.Any) -> None:
             raise ImportError(_requests_credssp_import_error)
+
+    # Placeholder that fails on use, typed as the real class so the checker
+    # sees the same API whether requests-credssp is installed or not.
+    HttpCredSSPAuth = t.cast(
+        "type[requests_credssp.HttpCredSSPAuth]",
+        t.cast(object, _HttpCredSSPAuthMissing),
+    )
 
 
 log = logging.getLogger(__name__)
 
 SUPPORTED_AUTHS = ["basic", "certificate", "credssp", "kerberos", "negotiate", "ntlm"]
 
-AUTH_KWARGS: typing.Dict[str, typing.List[str]] = {
+AUTH_KWARGS: dict[str, list[str]] = {
     "certificate": ["certificate_key_pem", "certificate_pem", "certificate_key_password"],
     "credssp": ["credssp_auth_mechanism", "credssp_disable_tlsv1_2", "credssp_minimum_version"],
     "negotiate": ["negotiate_delegate", "negotiate_hostname_override", "negotiate_send_cbt", "negotiate_service"],
@@ -48,7 +65,7 @@ AUTH_KWARGS: typing.Dict[str, typing.List[str]] = {
 
 # [MS-WSMV] 2.2.1 Namespaces
 # https://msdn.microsoft.com/en-us/library/ee878420.aspx
-NAMESPACES: typing.Dict[str, str] = {
+NAMESPACES: dict[str, str] = {
     "s": "http://www.w3.org/2003/05/soap-envelope",
     "xs": "http://www.w3.org/2001/XMLSchema",
     "xsi": "http://www.w3.org/2001/XMLSchema-instance",
@@ -75,7 +92,7 @@ NAMESPACES: typing.Dict[str, str] = {
 }
 
 
-class WSManAction(object):
+class WSManAction:
     # WS-Management URIs
     GET = "http://schemas.xmlsoap.org/ws/2004/09/transfer/Get"
     GET_RESPONSE = "http://schemas.xmlsoap.org/ws/2004/09/transfer/GetResponse"
@@ -107,29 +124,29 @@ class WSManAction(object):
     SIGNAL_RESPONSE = "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/SignalResponse"
 
 
-class WSMan(object):
+class WSMan:
     def __init__(
         self,
         server: str,
         max_envelope_size: int = 153600,
         operation_timeout: int = 20,
-        port: typing.Optional[int] = None,
-        username: typing.Optional[str] = None,
-        password: typing.Optional[str] = None,
+        port: int | None = None,
+        username: str | None = None,
+        password: str | None = None,
         ssl: bool = True,
         path: str = "wsman",
         auth: str = "negotiate",
-        cert_validation: typing.Union[bool, str] = True,
+        cert_validation: bool | str = True,
         connection_timeout: int = 30,
         encryption: str = "auto",
-        proxy: typing.Optional[str] = None,
+        proxy: str | None = None,
         no_proxy: bool = False,
         locale: str = "en-US",
-        data_locale: typing.Optional[str] = None,
+        data_locale: str | None = None,
         read_timeout: int = 30,
         reconnection_retries: int = 0,
         reconnection_backoff: float = 2.0,
-        **kwargs: typing.Any,
+        **kwargs: t.Any,
     ) -> None:
         """
         Class that handles WSMan transport over HTTP. This exposes a method per
@@ -206,8 +223,8 @@ class WSMan(object):
                 server SPN, default='WSMAN'
         """
         log.debug(
-            "Initialising WSMan class with maximum envelope size of %d "
-            "and operation timeout of %s" % (max_envelope_size, operation_timeout)
+            "Initialising WSMan class with maximum envelope size of %d and operation timeout of %s"
+            % (max_envelope_size, operation_timeout)
         )
         self.session_id = str(uuid.uuid4())
         self.locale = locale
@@ -252,118 +269,123 @@ class WSMan(object):
         # this information for you.
         self.max_payload_size = self._calc_envelope_size(max_envelope_size)
 
-    def __enter__(self) -> "WSMan":
+    def __enter__(self) -> WSMan:
         return self
 
-    def __exit__(self, type, value, traceback):
+    def __exit__(
+        self,
+        type: type[BaseException] | None,
+        value: BaseException | None,
+        traceback: types.TracebackType | None,
+    ) -> None:
         self.close()
 
     def command(
         self,
         resource_uri: str,
         resource: ET.Element,
-        option_set: typing.Optional["OptionSet"] = None,
-        selector_set: typing.Optional["SelectorSet"] = None,
-        timeout: typing.Optional[int] = None,
+        option_set: OptionSet | None = None,
+        selector_set: SelectorSet | None = None,
+        timeout: int | None = None,
     ) -> ET.Element:
         res = self.invoke(WSManAction.COMMAND, resource_uri, resource, option_set, selector_set, timeout)
-        return res.find("s:Body", namespaces=NAMESPACES)  # type: ignore[return-value] # WSMan always has this present
+        return t.cast(ET.Element, res.find("s:Body", namespaces=NAMESPACES))  # WSMan always has this present
 
     def connect(
         self,
         resource_uri: str,
         resource: ET.Element,
-        option_set: typing.Optional["OptionSet"] = None,
-        selector_set: typing.Optional["SelectorSet"] = None,
-        timeout: typing.Optional[int] = None,
+        option_set: OptionSet | None = None,
+        selector_set: SelectorSet | None = None,
+        timeout: int | None = None,
     ) -> ET.Element:
         res = self.invoke(WSManAction.CONNECT, resource_uri, resource, option_set, selector_set, timeout)
-        return res.find("s:Body", namespaces=NAMESPACES)  # type: ignore[return-value] # WSMan always has this present
+        return t.cast(ET.Element, res.find("s:Body", namespaces=NAMESPACES))  # WSMan always has this present
 
     def create(
         self,
         resource_uri: str,
         resource: ET.Element,
-        option_set: typing.Optional["OptionSet"] = None,
-        selector_set: typing.Optional["SelectorSet"] = None,
-        timeout: typing.Optional[int] = None,
+        option_set: OptionSet | None = None,
+        selector_set: SelectorSet | None = None,
+        timeout: int | None = None,
     ) -> ET.Element:
         res = self.invoke(WSManAction.CREATE, resource_uri, resource, option_set, selector_set, timeout)
-        return res.find("s:Body", namespaces=NAMESPACES)  # type: ignore[return-value] # WSMan always has this present
+        return t.cast(ET.Element, res.find("s:Body", namespaces=NAMESPACES))  # WSMan always has this present
 
     def disconnect(
         self,
         resource_uri: str,
         resource: ET.Element,
-        option_set: typing.Optional["OptionSet"] = None,
-        selector_set: typing.Optional["SelectorSet"] = None,
-        timeout: typing.Optional[int] = None,
+        option_set: OptionSet | None = None,
+        selector_set: SelectorSet | None = None,
+        timeout: int | None = None,
     ) -> ET.Element:
         res = self.invoke(WSManAction.DISCONNECT, resource_uri, resource, option_set, selector_set, timeout)
-        return res.find("s:Body", namespaces=NAMESPACES)  # type: ignore[return-value] # WSMan always has this present
+        return t.cast(ET.Element, res.find("s:Body", namespaces=NAMESPACES))  # WSMan always has this present
 
     def delete(
         self,
         resource_uri: str,
-        resource: typing.Optional[ET.Element] = None,
-        option_set: typing.Optional["OptionSet"] = None,
-        selector_set: typing.Optional["SelectorSet"] = None,
-        timeout: typing.Optional[int] = None,
+        resource: ET.Element | None = None,
+        option_set: OptionSet | None = None,
+        selector_set: SelectorSet | None = None,
+        timeout: int | None = None,
     ) -> ET.Element:
         res = self.invoke(WSManAction.DELETE, resource_uri, resource, option_set, selector_set, timeout)
-        return res.find("s:Body", namespaces=NAMESPACES)  # type: ignore[return-value] # WSMan always has this present
+        return t.cast(ET.Element, res.find("s:Body", namespaces=NAMESPACES))  # WSMan always has this present
 
     def enumerate(
         self,
         resource_uri: str,
-        resource: typing.Optional[ET.Element] = None,
-        option_set: typing.Optional["OptionSet"] = None,
-        selector_set: typing.Optional["SelectorSet"] = None,
-        timeout: typing.Optional[int] = None,
+        resource: ET.Element | None = None,
+        option_set: OptionSet | None = None,
+        selector_set: SelectorSet | None = None,
+        timeout: int | None = None,
     ) -> ET.Element:
         res = self.invoke(WSManAction.ENUMERATE, resource_uri, resource, option_set, selector_set, timeout)
-        return res.find("s:Body", namespaces=NAMESPACES)  # type: ignore[return-value] # WSMan always has this present
+        return t.cast(ET.Element, res.find("s:Body", namespaces=NAMESPACES))  # WSMan always has this present
 
     def get(
         self,
         resource_uri: str,
-        resource: typing.Optional[ET.Element] = None,
-        option_set: typing.Optional["OptionSet"] = None,
-        selector_set: typing.Optional["SelectorSet"] = None,
-        timeout: typing.Optional[int] = None,
+        resource: ET.Element | None = None,
+        option_set: OptionSet | None = None,
+        selector_set: SelectorSet | None = None,
+        timeout: int | None = None,
     ) -> ET.Element:
         res = self.invoke(WSManAction.GET, resource_uri, resource, option_set, selector_set, timeout)
-        return res.find("s:Body", namespaces=NAMESPACES)  # type: ignore[return-value] # WSMan always has this present
+        return t.cast(ET.Element, res.find("s:Body", namespaces=NAMESPACES))  # WSMan always has this present
 
     def pull(
         self,
         resource_uri: str,
-        resource: typing.Optional[ET.Element] = None,
-        option_set: typing.Optional["OptionSet"] = None,
-        selector_set: typing.Optional["SelectorSet"] = None,
-        timeout: typing.Optional[int] = None,
+        resource: ET.Element | None = None,
+        option_set: OptionSet | None = None,
+        selector_set: SelectorSet | None = None,
+        timeout: int | None = None,
     ) -> ET.Element:
         res = self.invoke(WSManAction.PULL, resource_uri, resource, option_set, selector_set, timeout)
-        return res.find("s:Body", namespaces=NAMESPACES)  # type: ignore[return-value] # WSMan always has this present
+        return t.cast(ET.Element, res.find("s:Body", namespaces=NAMESPACES))  # WSMan always has this present
 
     def put(
         self,
         resource_uri: str,
-        resource: typing.Optional[ET.Element] = None,
-        option_set: typing.Optional["OptionSet"] = None,
-        selector_set: typing.Optional["SelectorSet"] = None,
-        timeout: typing.Optional[int] = None,
+        resource: ET.Element | None = None,
+        option_set: OptionSet | None = None,
+        selector_set: SelectorSet | None = None,
+        timeout: int | None = None,
     ) -> ET.Element:
         res = self.invoke(WSManAction.PUT, resource_uri, resource, option_set, selector_set, timeout)
-        return res.find("s:Body", namespaces=NAMESPACES)  # type: ignore[return-value] # WSMan always has this present
+        return t.cast(ET.Element, res.find("s:Body", namespaces=NAMESPACES))  # WSMan always has this present
 
     def receive(
         self,
         resource_uri: str,
         resource: ET.Element,
-        option_set: typing.Optional["OptionSet"] = None,
-        selector_set: typing.Optional["SelectorSet"] = None,
-        timeout: typing.Optional[int] = None,
+        option_set: OptionSet | None = None,
+        selector_set: SelectorSet | None = None,
+        timeout: int | None = None,
     ) -> ET.Element:
         # Receiving data can sometimes timeout if the server has bounced the
         # network adapter. Luckily just sending the exact same request again
@@ -377,40 +399,40 @@ class WSMan(object):
             timeout,
             retries_on_read_timeout=5,
         )
-        return res.find("s:Body", namespaces=NAMESPACES)  # type: ignore[return-value] # WSMan always has this present
+        return t.cast(ET.Element, res.find("s:Body", namespaces=NAMESPACES))  # WSMan always has this present
 
     def reconnect(
         self,
         resource_uri: str,
-        resource: typing.Optional[ET.Element] = None,
-        option_set: typing.Optional["OptionSet"] = None,
-        selector_set: typing.Optional["SelectorSet"] = None,
-        timeout: typing.Optional[int] = None,
+        resource: ET.Element | None = None,
+        option_set: OptionSet | None = None,
+        selector_set: SelectorSet | None = None,
+        timeout: int | None = None,
     ) -> ET.Element:
         res = self.invoke(WSManAction.RECONNECT, resource_uri, resource, option_set, selector_set, timeout)
-        return res.find("s:Body", namespaces=NAMESPACES)  # type: ignore[return-value] # WSMan always has this present
+        return t.cast(ET.Element, res.find("s:Body", namespaces=NAMESPACES))  # WSMan always has this present
 
     def send(
         self,
         resource_uri: str,
         resource: ET.Element,
-        option_set: typing.Optional["OptionSet"] = None,
-        selector_set: typing.Optional["SelectorSet"] = None,
-        timeout: typing.Optional[int] = None,
+        option_set: OptionSet | None = None,
+        selector_set: SelectorSet | None = None,
+        timeout: int | None = None,
     ) -> ET.Element:
         res = self.invoke(WSManAction.SEND, resource_uri, resource, option_set, selector_set, timeout)
-        return res.find("s:Body", namespaces=NAMESPACES)  # type: ignore[return-value] # WSMan always has this present
+        return t.cast(ET.Element, res.find("s:Body", namespaces=NAMESPACES))  # WSMan always has this present
 
     def signal(
         self,
         resource_uri: str,
         resource: ET.Element,
-        option_set: typing.Optional["OptionSet"] = None,
-        selector_set: typing.Optional["SelectorSet"] = None,
-        timeout: typing.Optional[int] = None,
+        option_set: OptionSet | None = None,
+        selector_set: SelectorSet | None = None,
+        timeout: int | None = None,
     ) -> ET.Element:
         res = self.invoke(WSManAction.SIGNAL, resource_uri, resource, option_set, selector_set, timeout)
-        return res.find("s:Body", namespaces=NAMESPACES)  # type: ignore[return-value] # WSMan always has this present
+        return t.cast(ET.Element, res.find("s:Body", namespaces=NAMESPACES))  # WSMan always has this present
 
     def get_server_config(
         self,
@@ -422,7 +444,7 @@ class WSMan(object):
 
     def update_max_payload_size(
         self,
-        max_payload_size: typing.Optional[int] = None,
+        max_payload_size: int | None = None,
     ) -> None:
         """
         Updates the MaxEnvelopeSize set on the current WSMan object for all
@@ -445,10 +467,10 @@ class WSMan(object):
         self,
         action: str,
         resource_uri: str,
-        resource: typing.Optional[ET.Element],
-        option_set: typing.Optional["OptionSet"] = None,
-        selector_set: typing.Optional["SelectorSet"] = None,
-        timeout: typing.Optional[int] = None,
+        resource: ET.Element | None,
+        option_set: OptionSet | None = None,
+        selector_set: SelectorSet | None = None,
+        timeout: int | None = None,
         *,
         retries_on_read_timeout: int = 0,
     ) -> ET.Element:
@@ -503,8 +525,7 @@ class WSMan(object):
             except ET.ParseError:
                 # no XML message is present so not a WSManFault error
                 log.error(
-                    "Failed to parse WSManFault message on WinRM error"
-                    " response, raising original WinRMTransportError"
+                    "Failed to parse WSManFault message on WinRM error response, raising original WinRMTransportError"
                 )
                 raise err
 
@@ -514,8 +535,8 @@ class WSMan(object):
 
         if message_id != relates_to:
             raise WinRMError(
-                "Received related id does not match related "
-                "expected message id: Sent: %s, Received: %s" % (message_id, relates_to)
+                "Received related id does not match related expected message id: Sent: %s, Received: %s"
+                % (message_id, relates_to)
             )
         return response_xml
 
@@ -560,13 +581,13 @@ class WSMan(object):
         self,
         action: str,
         resource_uri: str,
-        option_set: typing.Optional["OptionSet"] = None,
-        selector_set: typing.Optional["SelectorSet"] = None,
-        timeout: typing.Optional[int] = None,
-    ) -> typing.Tuple[str, ET.Element]:
+        option_set: OptionSet | None = None,
+        selector_set: SelectorSet | None = None,
+        timeout: int | None = None,
+    ) -> tuple[str, ET.Element]:
         log.debug(
-            "Creating WSMan header (Action: %s, Resource URI: %s, "
-            "Option Set: %s, Selector Set: %s" % (action, resource_uri, option_set, selector_set)
+            "Creating WSMan header (Action: %s, Resource URI: %s, Option Set: %s, Selector Set: %s"
+            % (action, resource_uri, option_set, selector_set)
         )
         s = NAMESPACES["s"]
         wsa = NAMESPACES["wsa"]
@@ -598,9 +619,9 @@ class WSMan(object):
         ET.SubElement(header, "{%s}OperationTimeout" % wsman).text = "PT%sS" % str(timeout or self.operation_timeout)
 
         reply_to = ET.SubElement(header, "{%s}ReplyTo" % wsa)
-        ET.SubElement(reply_to, "{%s}Address" % wsa, attrib={"{%s}mustUnderstand" % s: "true"}).text = (
-            "http://schemas.xmlsoap.org/ws/2004/08/addressing/role/anonymous"
-        )
+        ET.SubElement(
+            reply_to, "{%s}Address" % wsa, attrib={"{%s}mustUnderstand" % s: "true"}
+        ).text = "http://schemas.xmlsoap.org/ws/2004/08/addressing/role/anonymous"
 
         ET.SubElement(header, "{%s}ResourceURI" % wsman, attrib={"{%s}mustUnderstand" % s: "true"}).text = resource_uri
 
@@ -624,7 +645,7 @@ class WSMan(object):
     @staticmethod
     def _parse_wsman_fault(xml_text: str) -> WSManFaultError:
         xml = ET.fromstring(xml_text)
-        code: typing.Optional[typing.Union[str, int]] = None
+        code: str | int | None = None
         reason = None
         machine = None
         provider = None
@@ -674,7 +695,7 @@ class WSMan(object):
         return WSManFaultError(code, machine, reason, provider, provider_path, provider_fault)
 
 
-class _WSManSet(object):
+class _WSManSet:
     def __init__(
         self,
         element_name: str,
@@ -684,7 +705,7 @@ class _WSManSet(object):
         self.element_name = element_name
         self.child_element_name = child_element_name
         self.must_understand = must_understand
-        self.values: typing.List[typing.Tuple[str, str, typing.Dict]] = []
+        self.values: list[tuple[str, str, dict[str, str]]] = []
 
     def __str__(self) -> str:
         # can't just str({}) as the ordering is important
@@ -699,7 +720,7 @@ class _WSManSet(object):
         self,
         name: str,
         value: str,
-        attributes: typing.Optional[typing.Dict] = None,
+        attributes: dict[str, str] | None = None,
     ) -> None:
         attributes = attributes if attributes is not None else {}
         self.values.append((name, value, attributes))
@@ -721,34 +742,34 @@ class _WSManSet(object):
 
 class OptionSet(_WSManSet):
     def __init__(self) -> None:
-        super(OptionSet, self).__init__("OptionSet", "Option", True)
+        super().__init__("OptionSet", "Option", True)
 
 
 class SelectorSet(_WSManSet):
     def __init__(self) -> None:
-        super(SelectorSet, self).__init__("SelectorSet", "Selector", False)
+        super().__init__("SelectorSet", "Selector", False)
 
 
 # this should not be used outside of this class
-class _TransportHTTP(object):
+class _TransportHTTP:
     def __init__(
         self,
         server: str,
-        port: typing.Optional[int] = None,
-        username: typing.Optional[str] = None,
-        password: typing.Optional[str] = None,
+        port: int | None = None,
+        username: str | None = None,
+        password: str | None = None,
         ssl: bool = True,
         path: str = "wsman",
         auth: str = "negotiate",
-        cert_validation: typing.Union[bool, str] = True,
+        cert_validation: bool | str = True,
         connection_timeout: int = 30,
         encryption: str = "auto",
-        proxy: typing.Optional[str] = None,
+        proxy: str | None = None,
         no_proxy: bool = False,
         read_timeout: int = 30,
         reconnection_retries: int = 0,
         reconnection_backoff: float = 2.0,
-        **kwargs: typing.Any,
+        **kwargs: t.Any,
     ) -> None:
         self.server = server
         self.port = port if port is not None else (5986 if ssl else 5985)
@@ -759,8 +780,8 @@ class _TransportHTTP(object):
 
         if auth not in SUPPORTED_AUTHS:
             raise ValueError(
-                "The specified auth '%s' is not supported, "
-                "please select one of '%s'" % (auth, ", ".join(SUPPORTED_AUTHS))
+                "The specified auth '%s' is not supported, please select one of '%s'"
+                % (auth, ", ".join(SUPPORTED_AUTHS))
             )
         self.auth = auth
         self.cert_validation = cert_validation
@@ -779,9 +800,11 @@ class _TransportHTTP(object):
             self.wrap_required = encryption == "always"
             if self.wrap_required and self.auth not in enc_providers:
                 raise ValueError(
-                    "Cannot use message encryption with auth '%s', either set "
-                    "encryption='auto' or use one of the following auth "
-                    "providers: %s" % (self.auth, ", ".join(enc_providers))
+                    (
+                        "Cannot use message encryption with auth '%s', either set encryption='auto' or use one of the "
+                        + "following auth providers: %s"
+                    )
+                    % (self.auth, ", ".join(enc_providers))
                 )
         else:
             # msg's should always be encrypted when not using SSL, unless the
@@ -789,28 +812,30 @@ class _TransportHTTP(object):
             self.wrap_required = not encryption == "never"
             if self.wrap_required and self.auth not in enc_providers:
                 raise ValueError(
-                    "Cannot use message encryption with auth '%s', either set "
-                    "encryption='never', use ssl=True or use one of the "
-                    "following auth providers: %s" % (self.auth, ", ".join(enc_providers))
+                    (
+                        "Cannot use message encryption with auth '%s', either set encryption='never', use ssl=True or "
+                        + "use one of the following auth providers: %s"
+                    )
+                    % (self.auth, ", ".join(enc_providers))
                 )
-        self.encryption: typing.Optional[WinRMEncryption] = None
+        self.encryption: WinRMEncryption | None = None
 
         self.proxy = proxy
         self.no_proxy = no_proxy
 
-        self.certificate_key_pem: typing.Optional[str] = None
-        self.certificate_pem: typing.Optional[str] = None
-        self.certificate_key_password: typing.Optional[str] = None
+        self.certificate_key_pem: str | None = None
+        self.certificate_pem: str | None = None
+        self.certificate_key_password: str | None = None
         for kwarg_list in AUTH_KWARGS.values():
             for kwarg in kwarg_list:
                 setattr(self, kwarg, kwargs.get(kwarg, None))
 
         self.endpoint = self._create_endpoint(self.ssl, self.server, self.port, self.path)
         log.debug(
-            "Initialising HTTP transport for endpoint: %s, user: %s, "
-            "auth: %s" % (self.endpoint, self.username, self.auth)
+            "Initialising HTTP transport for endpoint: %s, user: %s, auth: %s"
+            % (self.endpoint, self.username, self.auth)
         )
-        self.session: typing.Optional[requests.Session] = None
+        self.session: requests.Session | None = None
 
         # used when building tests, keep commented out
         # self._test_messages = []
@@ -826,7 +851,8 @@ class _TransportHTTP(object):
         retries_on_read_timeout: int = 0,
         timeout: int | float | tuple[int | float, int | float] | None = None,
     ) -> bytes:
-        hostname = get_hostname(self.endpoint)
+        # The endpoint is always built with a host by _create_endpoint().
+        hostname = t.cast(str, get_hostname(self.endpoint))
         if self.session is None:
             self.session = self._build_session()
 
@@ -849,14 +875,16 @@ class _TransportHTTP(object):
                     time.sleep(self.reconnection_backoff * (2**attempt))
                     continue
 
+                # wrap_required is only set for auth providers that use one of these auth types.
+                session_auth = t.cast("requests_credssp.HttpCredSSPAuth | HTTPNegotiateAuth", self.session.auth)
                 protocol = WinRMEncryption.SPNEGO
-                if isinstance(self.session.auth, HttpCredSSPAuth):
+                if isinstance(session_auth, HttpCredSSPAuth):
                     protocol = WinRMEncryption.CREDSSP
-                elif self.session.auth.contexts[hostname].response_auth_header == "kerberos":  # type: ignore[union-attr] # This should not happen
+                elif session_auth.contexts[hostname].response_auth_header == "kerberos":
                     # When Kerberos (not Negotiate) was used, we need to send a special protocol value and not SPNEGO.
                     protocol = WinRMEncryption.KERBEROS
 
-                self.encryption = WinRMEncryption(self.session.auth.contexts[hostname], protocol)  # type: ignore[union-attr] # This should not happen
+                self.encryption = WinRMEncryption(session_auth.contexts[hostname], protocol)
 
             if log.isEnabledFor(logging.DEBUG):
                 log.debug("Sending message on attempt %d: %s" % (attempt, message.decode("utf-8")))
@@ -864,9 +892,12 @@ class _TransportHTTP(object):
             # self._test_messages.append({"request": message.decode('utf-8'),
             #                             "response": None})
 
-            headers = self.session.headers.copy()  # type: ignore[attr-defined] # We cannot use copy.copy as it still is a ref to the original.
+            # We cannot use copy.copy as it still is a ref to the original. The
+            # session always uses a CaseInsensitiveDict for the headers.
+            headers = t.cast(CaseInsensitiveDict[str | bytes], self.session.headers).copy()
             if self.wrap_required:
-                content_type, payload = self.encryption.wrap_message(message)  # type: ignore[union-attr] # This should not happen
+                # The encryption context is set up above when wrapping is required.
+                content_type, payload = t.cast(WinRMEncryption, self.encryption).wrap_message(message)
                 protocol = self.encryption.protocol if self.encryption else WinRMEncryption.SPNEGO
                 type_header = '%s;protocol="%s";boundary="Encrypted Boundary"' % (content_type, protocol)
                 headers.update(
@@ -903,15 +934,23 @@ class _TransportHTTP(object):
         request: requests.PreparedRequest,
         timeout: int | float | tuple[int | float, int | float] | None = None,
     ) -> bytes:
-        response = self.session.send(  # type: ignore[union-attr] # This should not happen
+        # The session is always built in send() before this is called.
+        session = t.cast(requests.Session, self.session)
+        response = session.send(
             request,
             timeout=timeout if timeout is not None else (self.connection_timeout, self.read_timeout),
         )
 
         content_type = response.headers.get("content-type", "")
         if content_type.startswith("multipart/encrypted;") or content_type.startswith("multipart/x-multi-encrypted;"):
-            boundary = re.search("boundary=[" '|\\"](.*)[' '|\\"]', response.headers["content-type"]).group(1)  # type: ignore[union-attr] # This should not happen
-            response_content = self.encryption.unwrap_message(response.content, to_unicode(boundary))  # type: ignore[union-attr] # This should not happen
+            # The server always includes the boundary for an encrypted payload
+            # and the encryption context is set up when it is used.
+            boundary_match = t.cast(
+                re.Match[str], re.search('boundary=[|\\"](.*)[|\\"]', response.headers["content-type"])
+            )
+            boundary = boundary_match.group(1)
+            encryption = t.cast(WinRMEncryption, self.encryption)
+            response_content = encryption.unwrap_message(response.content, to_unicode(boundary))
             response_text = to_string(response_content)
         else:
             response_content = response.content
@@ -959,12 +998,13 @@ class _TransportHTTP(object):
                 proxy_key: self.proxy,
             }
         elif self.no_proxy:
+            # requests treats a False proxy value as disabled.
             session.proxies = {
-                proxy_key: False,  # type: ignore[dict-item] # A boolean is expected here
+                proxy_key: False,  # pyright: ignore[reportAttributeAccessIssue]
             }
 
         # Retry on connection errors, with a backoff factor
-        retry_kwargs = {
+        retry_kwargs: dict[str, t.Any] = {
             "total": self.reconnection_retries,
             "connect": self.reconnection_retries,
             "status": self.reconnection_retries,
@@ -1016,15 +1056,12 @@ class _TransportHTTP(object):
     def _build_auth_certificate(self, session: requests.Session) -> None:
         if self.certificate_key_pem is None:
             raise ValueError(
-                "For certificate auth, the path to the "
-                "certificate key pem file must be specified with "
-                "certificate_key_pem"
+                "For certificate auth, the path to the certificate key pem file must be specified with "
+                + "certificate_key_pem"
             )
         if self.certificate_pem is None:
             raise ValueError(
-                "For certificate auth, the path to the "
-                "certificate pem file must be specified with "
-                "certificate_pem"
+                "For certificate auth, the path to the certificate pem file must be specified with certificate_pem"
             )
         if self.ssl is False:
             raise ValueError("For certificate auth, SSL must be used")
@@ -1061,8 +1098,8 @@ class _TransportHTTP(object):
     def _build_auth_ntlm(self, session: requests.Session) -> None:
         self._build_auth_negotiate(session, "ntlm")
 
-    def _get_auth_kwargs(self, auth_provider: str) -> typing.Dict[str, typing.Any]:
-        kwargs = {}
+    def _get_auth_kwargs(self, auth_provider: str) -> dict[str, t.Any]:
+        kwargs: dict[str, t.Any] = {}
         for kwarg in AUTH_KWARGS[auth_provider]:
             kwarg_value = getattr(self, kwarg, None)
             if kwarg_value is not None:
@@ -1074,27 +1111,23 @@ class _TransportHTTP(object):
     def _suppress_library_warnings(self) -> None:
         # try to suppress known warnings from requests if possible
         try:
-            from requests.packages.urllib3.exceptions import InsecurePlatformWarning
-
-            warnings.simplefilter("ignore", category=InsecurePlatformWarning)
-        except:  # NOQA: E722; # pragma: no cover
+            # Removed in urllib3 v2, the AttributeError is ignored below.
+            warnings.simplefilter("ignore", category=getattr(urllib3.exceptions, "InsecurePlatformWarning"))
+        except:  # noqa: E722  # pragma: no cover
             pass
 
         try:
-            from requests.packages.urllib3.exceptions import SNIMissingWarning
-
-            warnings.simplefilter("ignore", category=SNIMissingWarning)
-        except:  # NOQA: E722; # pragma: no cover
+            # Removed in urllib3 v2, the AttributeError is ignored below.
+            warnings.simplefilter("ignore", category=getattr(urllib3.exceptions, "SNIMissingWarning"))
+        except:  # noqa: E722  # pragma: no cover
             pass
 
         # if we're explicitly ignoring validation, try to suppress
         # InsecureRequestWarning, since the user opted-in
         if self.cert_validation is False:
             try:
-                from requests.packages.urllib3.exceptions import InsecureRequestWarning
-
-                warnings.simplefilter("ignore", category=InsecureRequestWarning)
-            except:  # NOQA: E722; # pragma: no cover
+                warnings.simplefilter("ignore", category=urllib3.exceptions.InsecureRequestWarning)
+            except:  # noqa: E722  # pragma: no cover
                 pass
 
     @staticmethod

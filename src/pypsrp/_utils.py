@@ -2,12 +2,12 @@
 # MIT License (see LICENSE or https://opensource.org/licenses/MIT)
 
 import pkgutil
-import typing
+import typing as t
 from urllib.parse import urlparse
 
 
 def to_bytes(
-    obj: typing.Any,
+    obj: t.Any,
     encoding: str = "utf-8",
 ) -> bytes:
     """
@@ -24,7 +24,7 @@ def to_bytes(
 
 
 def to_unicode(
-    obj: typing.Any,
+    obj: t.Any,
     encoding: str = "utf-8",
 ) -> str:
     """
@@ -90,7 +90,7 @@ def version_equal_or_newer(
     return newer
 
 
-def get_hostname(url: str) -> typing.Optional[str]:
+def get_hostname(url: str) -> str | None:
     return urlparse(url).hostname
 
 

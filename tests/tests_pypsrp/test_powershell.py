@@ -1,7 +1,6 @@
-# -*- coding: utf-8 -*-
-
 import logging
 import time
+import typing as t
 import warnings
 
 import pytest
@@ -26,7 +25,6 @@ from pypsrp.exceptions import (
 )
 from pypsrp.messages import (
     Destination,
-    ErrorRecordMessage,
     Message,
     MessageType,
     PipelineInput,
@@ -46,7 +44,10 @@ from pypsrp.serializer import Serializer
 from pypsrp.wsman import WSMan
 
 
-def gen_rsa_keypair(public_exponent, key_size):
+def gen_rsa_keypair(public_exponent: int, key_size: int) -> rsa.RSAPrivateKey:
+    # Signature matches rsa.generate_private_key which is called with kwargs
+    del public_exponent, key_size
+
     # for a passing test against mocked results, we need the same key
     # for each run
 
@@ -69,15 +70,20 @@ def gen_rsa_keypair(public_exponent, key_size):
     return key
 
 
-class RSPoolTest(object):
-    def __init__(self):
+class RSPoolTest:
+    def __init__(self) -> None:
         self.protocol_version = "2.3"
-        self.pipelines = {}
+        self.pipelines: dict[str, PowerShell] = {}
 
 
-class TestRunspacePool(object):
+def rs_pool_test() -> RunspacePool:
+    # RSPoolTest only implements the attributes PowerShell needs from a RunspacePool
+    return RSPoolTest()  # pyright: ignore[reportReturnType]
+
+
+class TestRunspacePool:
     @pytest.mark.parametrize("wsman_conn", [[True, "test_psrp_open_runspace"]], indirect=True)
-    def test_psrp_open_runspace(self, wsman_conn):
+    def test_psrp_open_runspace(self, wsman_conn: WSMan) -> None:
         runspace_pool = RunspacePool(wsman_conn)
         assert runspace_pool.state == RunspacePoolState.BEFORE_OPEN
         runspace_pool.open()
@@ -87,7 +93,7 @@ class TestRunspacePool(object):
         assert runspace_pool.state == RunspacePoolState.CLOSED
 
     @pytest.mark.parametrize("wsman_conn", [[True, "test_psrp_set_runspaces"]], indirect=True)
-    def test_psrp_set_runspaces(self, wsman_conn):
+    def test_psrp_set_runspaces(self, wsman_conn: WSMan) -> None:
         runspace_pool = RunspacePool(wsman_conn)
         assert runspace_pool.min_runspaces == 1
         assert runspace_pool.max_runspaces == 1
@@ -138,7 +144,7 @@ class TestRunspacePool(object):
         [[False, "test_psrp_key_exchange_timeout"]],
         indirect=True,
     )
-    def test_psrp_key_exchange_timeout(self, wsman_conn, monkeypatch):
+    def test_psrp_key_exchange_timeout(self, wsman_conn: WSMan, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr("cryptography.hazmat.primitives.asymmetric.rsa.generate_private_key", gen_rsa_keypair)
         with RunspacePool(wsman_conn, session_key_timeout_ms=500) as pool:
             with pytest.raises(InvalidPSRPOperation) as exc:
@@ -152,7 +158,7 @@ class TestRunspacePool(object):
         [[False, "test_psrp_disconnect_runspaces"]],
         indirect=True,
     )
-    def test_psrp_disconnect_runspaces(self, wsman_conn):
+    def test_psrp_disconnect_runspaces(self, wsman_conn: WSMan) -> None:
         runspace_pool = RunspacePool(wsman_conn)
         runspace_pool.open()
         runspace_pool.disconnect()
@@ -187,7 +193,7 @@ class TestRunspacePool(object):
                 assert pool.state == RunspacePoolState.CLOSED
 
     @pytest.mark.parametrize("wsman_conn", [[True, "test_psrp_application_args"]], indirect=True)
-    def test_psrp_application_args(self, wsman_conn):
+    def test_psrp_application_args(self, wsman_conn: WSMan) -> None:
         app_arguments = {"test_var": "abcdef12345"}
 
         pool = RunspacePool(wsman_conn)
@@ -201,7 +207,7 @@ class TestRunspacePool(object):
             pool.close()
 
     @pytest.mark.parametrize("wsman_conn", [[True, "test_psrp_no_profile"]], indirect=True)
-    def test_psrp_no_profile(self, wsman_conn):
+    def test_psrp_no_profile(self, wsman_conn: WSMan) -> None:
         with RunspacePool(wsman_conn, no_profile=True) as pool:
             ps = PowerShell(pool)
             ps.add_script("$env:USERPROFILE.ToUpperInvariant()")
@@ -216,7 +222,7 @@ class TestRunspacePool(object):
         [[False, "test_psrp_is_alive_invalid_selectors"]],
         indirect=True,
     )
-    def test_psrp_is_alive_invalid_selectors(self, wsman_conn):
+    def test_psrp_is_alive_invalid_selectors(self, wsman_conn: WSMan) -> None:
         with RunspacePool(wsman_conn, idle_timeout=60) as pool:
             assert pool.is_alive() is True
             # This test is pretending 60+ seconds has passed, while 60+ seconds
@@ -234,7 +240,7 @@ class TestRunspacePool(object):
         [[False, "test_psrp_is_alive_state_disconnected"]],
         indirect=True,
     )
-    def test_psrp_is_alive_state_disconnected(self, wsman_conn):
+    def test_psrp_is_alive_state_disconnected(self, wsman_conn: WSMan) -> None:
         with RunspacePool(wsman_conn, idle_timeout=60) as pool:
             assert pool.is_alive() is True
             # time.sleep(62)
@@ -247,7 +253,7 @@ class TestRunspacePool(object):
         [[False, "test_psrp_is_alive_http_error"]],
         indirect=True,
     )
-    def test_psrp_is_alive_http_error(self, wsman_conn):
+    def test_psrp_is_alive_http_error(self, wsman_conn: WSMan) -> None:
         with RunspacePool(wsman_conn, idle_timeout=60) as pool:
             assert pool.is_alive(timeout=5) is True
             # For a real test, uncomment and stop WinRM service to replicate
@@ -260,7 +266,7 @@ class TestRunspacePool(object):
         [[True, "test_psrp_is_alive_other_wsman_error"]],
         indirect=True,
     )
-    def test_psrp_is_alive_other_wsman_error(self, wsman_conn):
+    def test_psrp_is_alive_other_wsman_error(self, wsman_conn: WSMan) -> None:
         with RunspacePool(wsman_conn, idle_timeout=60) as pool:
             pool.shell.wsman.operation_timeout = -1
             with pytest.raises(WSManFaultError) as err:
@@ -282,7 +288,7 @@ class TestRunspacePool(object):
         [[False, "test_psrp_get_command_metadata"]],
         indirect=True,
     )
-    def test_psrp_get_command_metadata(self, wsman_conn):
+    def test_psrp_get_command_metadata(self, wsman_conn: WSMan) -> None:
         with RunspacePool(wsman_conn) as pool:
             actual_full = pool.get_command_metadata("new-pssession*")
             actual_types = pool.get_command_metadata(["new-*"], command_types=CommandType.FUNCTION)
@@ -307,7 +313,8 @@ class TestRunspacePool(object):
         for command in actual:
             assert isinstance(command.command_type, CommandType)
             assert isinstance(command.parameters, dict)
-            for key, value in command.parameters.items():
+            parameters = t.cast(dict[t.Any, t.Any], command.parameters)
+            for key, value in parameters.items():
                 assert isinstance(key, str)
                 assert isinstance(value, ParameterMetadata)
 
@@ -318,7 +325,7 @@ class TestRunspacePool(object):
         [[False, "test_psrp_reset_runspace_state"]],
         indirect=True,
     )
-    def test_psrp_reset_runspace_state(self, wsman_conn):
+    def test_psrp_reset_runspace_state(self, wsman_conn: WSMan) -> None:
         with RunspacePool(wsman_conn) as pool:
             ps = PowerShell(pool)
             ps.add_script("echo hi")
@@ -340,7 +347,7 @@ class TestRunspacePool(object):
         [[False, "test_psrp_reset_runspace_state_fail"]],
         indirect=True,
     )
-    def test_psrp_reset_runspace_state_fail(self, wsman_conn):
+    def test_psrp_reset_runspace_state_fail(self, wsman_conn: WSMan) -> None:
         pool = RunspacePool(wsman_conn)
         pool.open()
 
@@ -358,7 +365,7 @@ class TestRunspacePool(object):
         [[False, "test_psrp_with_jea_configuration"]],
         indirect=True,
     )
-    def test_psrp_with_jea_configuration(self, wsman_conn):
+    def test_psrp_with_jea_configuration(self, wsman_conn: WSMan) -> None:
         with RunspacePool(wsman_conn, configuration_name="JEARole") as pool:
             ps = PowerShell(pool)
             ps.add_cmdlet("Get-Item").add_parameter("Path", "WSMan:\\localhost\\Service\\AllowUnencrypted")
@@ -381,17 +388,18 @@ class TestRunspacePool(object):
         assert len(ps_fail.streams.error) == 2
         assert str(ps_fail.streams.error[0]) == "Cannot find a provider with the name 'FileSystem'."
         assert (
-            str(ps_fail.streams.error[1]) == "The syntax is not supported by this runspace. This can occur "
-            "if the runspace is in no-language mode."
+            str(ps_fail.streams.error[1])
+            == "The syntax is not supported by this runspace. This can occur "
+            + "if the runspace is in no-language mode."
         )
 
-    def test_psrp_connect_already_opened(self):
+    def test_psrp_connect_already_opened(self) -> None:
         wsman = WSMan("")
         rs = RunspacePool(wsman)
         rs.state = RunspacePoolState.OPENED
         rs.connect()
 
-    def test_psrp_connect_invalid_state(self):
+    def test_psrp_connect_invalid_state(self) -> None:
         wsman = WSMan("")
         rs = RunspacePool(wsman)
         with pytest.raises(InvalidRunspacePoolStateError) as err:
@@ -400,17 +408,18 @@ class TestRunspacePool(object):
         assert err.value.current_state == RunspacePoolState.BEFORE_OPEN
         assert err.value.expected_state == RunspacePoolState.DISCONNECTED
         assert (
-            str(err.value) == "Cannot 'connect to a disconnected Runspace Pool' on the "
-            "current state 'BeforeOpen', expecting state(s): 'Disconnected'"
+            str(err.value)
+            == "Cannot 'connect to a disconnected Runspace Pool' on the "
+            + "current state 'BeforeOpen', expecting state(s): 'Disconnected'"
         )
 
-    def test_psrp_disconnect_already_disconnected(self):
+    def test_psrp_disconnect_already_disconnected(self) -> None:
         wsman = WSMan("")
         rs = RunspacePool(wsman)
         rs.state = RunspacePoolState.DISCONNECTED
         rs.disconnect()
 
-    def test_psrp_disconnect_invalid_state(self):
+    def test_psrp_disconnect_invalid_state(self) -> None:
         wsman = WSMan("")
         rs = RunspacePool(wsman)
         with pytest.raises(InvalidRunspacePoolStateError) as err:
@@ -419,11 +428,12 @@ class TestRunspacePool(object):
         assert err.value.current_state == RunspacePoolState.BEFORE_OPEN
         assert err.value.expected_state == RunspacePoolState.OPENED
         assert (
-            str(err.value) == "Cannot 'disconnect a Runspace Pool' on the "
-            "current state 'BeforeOpen', expecting state(s): 'Opened'"
+            str(err.value)
+            == "Cannot 'disconnect a Runspace Pool' on the "
+            + "current state 'BeforeOpen', expecting state(s): 'Opened'"
         )
 
-    def test_psrp_get_command_meta_invalid_state(self):
+    def test_psrp_get_command_meta_invalid_state(self) -> None:
         wsman = WSMan("")
         rs = RunspacePool(wsman)
         with pytest.raises(InvalidRunspacePoolStateError) as err:
@@ -432,11 +442,11 @@ class TestRunspacePool(object):
         assert err.value.current_state == RunspacePoolState.BEFORE_OPEN
         assert err.value.expected_state == RunspacePoolState.OPENED
         assert (
-            str(err.value) == "Cannot 'get command metadata' on the current state "
-            "'BeforeOpen', expecting state(s): 'Opened'"
+            str(err.value)
+            == "Cannot 'get command metadata' on the current state " + "'BeforeOpen', expecting state(s): 'Opened'"
         )
 
-    def test_psrp_open_invalid_state(self):
+    def test_psrp_open_invalid_state(self) -> None:
         wsman = WSMan("")
         rs = RunspacePool(wsman)
         rs.state = RunspacePoolState.DISCONNECTED
@@ -446,29 +456,30 @@ class TestRunspacePool(object):
         assert err.value.current_state == RunspacePoolState.DISCONNECTED
         assert err.value.expected_state == RunspacePoolState.BEFORE_OPEN
         assert (
-            str(err.value) == "Cannot 'open a new Runspace Pool' on the current state "
-            "'Disconnected', expecting state(s): 'BeforeOpen'"
+            str(err.value)
+            == "Cannot 'open a new Runspace Pool' on the current state "
+            + "'Disconnected', expecting state(s): 'BeforeOpen'"
         )
 
-    def test_psrp_parse_state_failure(self):
+    def test_psrp_parse_state_failure(self) -> None:
         wsman = WSMan("")
         rs = RunspacePool(wsman)
         empty_uuid = "00000000-0000-0000-0000-000000000000"
 
         state_msg = RunspacePoolStateMessage(RunspacePoolState.OPENED)
-        message = Message(0x2, empty_uuid, empty_uuid, state_msg, None)
+        message = Message(0x2, empty_uuid, empty_uuid, state_msg, None)  # pyright: ignore[reportArgumentType]
         rs._process_runspacepool_state(message)
         assert rs.state == RunspacePoolState.OPENED
 
         excp = ErrorRecord()
-        excp._to_string = "error msg"
+        excp._to_string = "error msg"  # pyright: ignore[reportAttributeAccessIssue]
         state_msg = RunspacePoolStateMessage(RunspacePoolState.BROKEN, excp)
-        message = Message(0x2, empty_uuid, empty_uuid, state_msg, None)
+        message = Message(0x2, empty_uuid, empty_uuid, state_msg, None)  # pyright: ignore[reportArgumentType]
         with pytest.raises(InvalidPSRPOperation) as err:
             rs._process_runspacepool_state(message)
         assert str(err.value) == "Received a broken RunspacePoolState message: error msg"
 
-    def test_psrp_reset_state_failure(self):
+    def test_psrp_reset_state_failure(self) -> None:
         wsman = WSMan("")
         rs = RunspacePool(wsman)
 
@@ -483,8 +494,9 @@ class TestRunspacePool(object):
         assert err.value.current_state == RunspacePoolState.BROKEN
         assert err.value.expected_state == [RunspacePoolState.BEFORE_OPEN, RunspacePoolState.OPENED]
         assert (
-            str(err.value) == "Cannot 'reset RunspacePool state' on the current state "
-            "'Broken', expecting state(s): 'BeforeOpen, Opened'"
+            str(err.value)
+            == "Cannot 'reset RunspacePool state' on the current state "
+            + "'Broken', expecting state(s): 'BeforeOpen, Opened'"
         )
 
         rs.state = RunspacePoolState.OPENED
@@ -493,34 +505,34 @@ class TestRunspacePool(object):
             rs.reset_runspace_state()
         assert str(err.value) == "Cannot reset runspace state on protocol versions older than 2.3, actual: 2.2"
 
-    def test_psrp_runspace_host_call_no_host(self):
+    def test_psrp_runspace_host_call_no_host(self) -> None:
         wsman = WSMan("")
         rs = RunspacePool(wsman)
 
-        msg = Message(Destination.CLIENT, None, None, RunspacePoolHostCall(), None)
+        msg = Message(Destination.CLIENT, None, None, RunspacePoolHostCall(), None)  # pyright: ignore[reportArgumentType]
         actual = rs._process_runspacepool_host_call(msg)
         assert actual == msg.data
 
-    def test_psrp_process_user_event(self):
+    def test_psrp_process_user_event(self) -> None:
         wsman = WSMan("")
         rs = RunspacePool(wsman)
 
-        msg = Message(Destination.CLIENT, None, None, UserEvent(), None)
+        msg = Message(Destination.CLIENT, None, None, UserEvent(), None)  # pyright: ignore[reportArgumentType]
         rs._process_user_event(msg)
         assert len(rs.user_events) == 1
         assert rs.user_events[0] == msg.data
 
-    def test_psrp_warning(self):
+    def test_psrp_warning(self) -> None:
         wsman = WSMan("")
         rs = RunspacePool(wsman)
 
-        msg = Message(Destination.CLIENT, None, None, WarningRecord(message="warning msg"), None)
-        msg.data._to_string = "warning msg"
+        msg = Message(Destination.CLIENT, None, None, WarningRecord(message="warning msg"), None)  # pyright: ignore[reportArgumentType]
+        msg.data._to_string = "warning msg"  # pyright: ignore[reportAttributeAccessIssue]
 
         with pytest.warns(RunspacePoolWarning, match="warning msg"):
             rs._process_runspacepool_warning(msg)
 
-    def test_psrp_receive_unknown_message_type(self, caplog):
+    def test_psrp_receive_unknown_message_type(self, caplog: pytest.LogCaptureFixture) -> None:
         wsman = WSMan("")
         rs = RunspacePool(wsman)
 
@@ -528,7 +540,7 @@ class TestRunspacePool(object):
         msg_data = b"\x01\x00\x00\x00\x05\x10\x04\x00" + b"\x00" * 32
         msg_data += (
             b'<Obj RefId="0"><TN RefId="0"><T>System.Management.Automation.ErrorRecord</T><T>System.Object</T></TN><ToString>error</ToString>'
-            b'<MS><B N="SerializeExtendedInfo">false</B><S N="FullyQualifiedErrorId">ErrorId</S><I32 N="ErrorCategory_Category">1</I32></MS></Obj>'
+            + b'<MS><B N="SerializeExtendedInfo">false</B><S N="FullyQualifiedErrorId">ErrorId</S><I32 N="ErrorCategory_Category">1</I32></MS></Obj>'
         )
         fragment = Fragment(0, 0, msg_data, start=True, end=True).pack()
 
@@ -542,9 +554,9 @@ class TestRunspacePool(object):
         assert caplog.messages[0] == "Unsupported message type '266245' received"
 
 
-class TestPSRPScenarios(object):
+class TestPSRPScenarios:
     @pytest.mark.parametrize("wsman_conn", [[True, "test_psrp_multiple_commands"]], indirect=True)
-    def test_psrp_multiple_commands(self, wsman_conn, monkeypatch):
+    def test_psrp_multiple_commands(self, wsman_conn: WSMan, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr("cryptography.hazmat.primitives.asymmetric.rsa.generate_private_key", gen_rsa_keypair)
 
         with RunspacePool(wsman_conn) as pool:
@@ -566,8 +578,8 @@ class TestPSRPScenarios(object):
 
             ps.add_statement().add_script(
                 "[System.Runtime.InteropServices.marshal]"
-                "::PtrToStringAuto([System.Runtime.InteropServices.marshal]"
-                "::SecureStringToBSTR($sec_string))"
+                + "::PtrToStringAuto([System.Runtime.InteropServices.marshal]"
+                + "::SecureStringToBSTR($sec_string))"
             )
             ps.add_statement().add_cmdlet("ConvertTo-SecureString")
             ps.add_parameter("String", "abc")
@@ -613,6 +625,7 @@ class TestPSRPScenarios(object):
         if type(wsman_conn.transport).__name__ == "TransportFake":
             assert output[4] == "win-nnmu24vvkj0\\vagrant"
         else:
+            assert wsman_conn.transport.username is not None
             assert wsman_conn.transport.username.lower() in output[4].lower()
         assert output[5] == 123
         assert isinstance(output[6], GenericComplexObject)
@@ -622,7 +635,7 @@ class TestPSRPScenarios(object):
         assert output[6].extended_properties["Name"] == "winrm"
 
     @pytest.mark.parametrize("wsman_conn", [[True, "test_psrp_multiple_invocations"]], indirect=True)
-    def test_psrp_multiple_invocations(self, wsman_conn):
+    def test_psrp_multiple_invocations(self, wsman_conn: WSMan) -> None:
         with RunspacePool(wsman_conn) as pool, PowerShell(pool) as ps:
             ps.add_script("1+1")
             actual1 = ps.invoke()
@@ -648,10 +661,10 @@ class TestPSRPScenarios(object):
         ],
         indirect=True,
     )
-    def test_psrp_run_protocol_version(self, wsman_conn):
+    def test_psrp_run_protocol_version(self, wsman_conn: WSMan) -> None:
         with RunspacePool(wsman_conn) as pool:
             if type(wsman_conn.transport).__name__ == "TransportFake":
-                expected_version = wsman_conn.transport._test_name.split("_")[-1]
+                expected_version = wsman_conn.transport._test_name.split("_")[-1]  # pyright: ignore[reportAttributeAccessIssue, reportUnknownVariableType]
                 actual_version = pool.protocol_version
                 assert actual_version == expected_version
 
@@ -687,7 +700,7 @@ end {
             assert str(ps.streams.debug[1]) == "End Block"
 
     @pytest.mark.parametrize("wsman_conn", [[True, "test_psrp_nested_command"]], indirect=True)
-    def test_psrp_nested_command(self, wsman_conn):
+    def test_psrp_nested_command(self, wsman_conn: WSMan) -> None:
         with RunspacePool(wsman_conn) as pool:
             ps = PowerShell(pool)
             ps.add_script("$i = 0; while ($true) { $i++ }")
@@ -708,7 +721,7 @@ end {
         [[False, "test_psrp_stream_output_invocation"]],
         indirect=True,
     )
-    def test_psrp_stream_output_invocation(self, wsman_conn):
+    def test_psrp_stream_output_invocation(self, wsman_conn: WSMan) -> None:
         with RunspacePool(wsman_conn) as pool:
             ps = PowerShell(pool)
 
@@ -753,7 +766,7 @@ end {
         [[False, "test_psrp_stream_no_output_invocation"]],
         indirect=True,
     )
-    def test_psrp_stream_no_output_invocation(self, wsman_conn):
+    def test_psrp_stream_no_output_invocation(self, wsman_conn: WSMan) -> None:
         with RunspacePool(wsman_conn) as pool:
             ps = PowerShell(pool)
 
@@ -799,7 +812,7 @@ end {
         [[False, "test_psrp_merge_commands"]],
         indirect=True,
     )
-    def test_psrp_merge_commands(self, wsman_conn):
+    def test_psrp_merge_commands(self, wsman_conn: WSMan) -> None:
         with RunspacePool(wsman_conn) as pool:
             ps = PowerShell(pool)
 
@@ -843,7 +856,7 @@ end {
             assert str(actual[6]) == "output stream"
 
     @pytest.mark.parametrize("wsman_conn", [[True, "test_psrp_error_failed"]], indirect=True)
-    def test_psrp_error_failed(self, wsman_conn):
+    def test_psrp_error_failed(self, wsman_conn: WSMan) -> None:
         with RunspacePool(wsman_conn) as pool:
             ps = PowerShell(pool)
             ps.add_script("$ErrorActionPreference = 'Stop'; Write-Output before; Write-Error error; Write-Output after")
@@ -856,7 +869,7 @@ end {
         assert str(ps.streams.error[0]) == "error"
 
     @pytest.mark.parametrize("wsman_conn", [[True, "test_psrp_with_history"]], indirect=True)
-    def test_psrp_with_history(self, wsman_conn):
+    def test_psrp_with_history(self, wsman_conn: WSMan) -> None:
         with RunspacePool(wsman_conn) as pool:
             ps = PowerShell(pool)
             ps.add_script("Write-Output 1; Write-Output 2")
@@ -869,7 +882,7 @@ end {
         assert actual[0].adapted_properties["ExecutionStatus"] == "Completed"
 
     @pytest.mark.parametrize("wsman_conn", [[True, "test_psrp_with_no_history"]], indirect=True)
-    def test_psrp_with_no_history(self, wsman_conn):
+    def test_psrp_with_no_history(self, wsman_conn: WSMan) -> None:
         with RunspacePool(wsman_conn) as pool:
             ps = PowerShell(pool)
             ps.add_script("Write-Output 1; Write-Output 2")
@@ -880,7 +893,7 @@ end {
         assert actual == []
 
     @pytest.mark.parametrize("wsman_conn", [[True, "test_psrp_with_input"]], indirect=True)
-    def test_psrp_with_input(self, wsman_conn):
+    def test_psrp_with_input(self, wsman_conn: WSMan) -> None:
         with RunspacePool(wsman_conn) as pool:
             ps = PowerShell(pool)
             ps.add_script(
@@ -909,7 +922,7 @@ end {
         [[False, "test_psrp_small_msg_size"]],
         indirect=True,
     )
-    def test_psrp_small_msg_size(self, wsman_conn):
+    def test_psrp_small_msg_size(self, wsman_conn: WSMan) -> None:
         # we need to set the endpoint for the fake tests to the same length as
         # the one that created the message. This is so the max payload size is
         # the same
@@ -944,7 +957,7 @@ end {
         [[False, "test_psrp_long_running_cmdlet"]],
         indirect=True,
     )
-    def test_psrp_long_running_cmdlet(self, wsman_conn):
+    def test_psrp_long_running_cmdlet(self, wsman_conn: WSMan) -> None:
         wsman_conn.operation_timeout = 5
 
         with RunspacePool(wsman_conn) as pool:
@@ -955,7 +968,7 @@ end {
         assert actual[0] == "hi"
 
     @pytest.mark.parametrize("wsman_conn", [[True, "test_psrp_clear_commands"]], indirect=True)
-    def test_psrp_clear_command(self, wsman_conn):
+    def test_psrp_clear_command(self, wsman_conn: WSMan) -> None:
         with RunspacePool(wsman_conn) as pool:
             ps = PowerShell(pool)
             ps.add_script("echo original")
@@ -965,7 +978,7 @@ end {
         assert actual[0] == "new"
 
     @pytest.mark.parametrize("wsman_conn", [[True, "test_psrp_receive_failure"]], indirect=True)
-    def test_psrp_receive_failure(self, wsman_conn):
+    def test_psrp_receive_failure(self, wsman_conn: WSMan) -> None:
         with RunspacePool(wsman_conn) as pool:
             ps = PowerShell(pool)
             ps.state = PSInvocationState.RUNNING
@@ -975,10 +988,11 @@ end {
             with pytest.raises(WSManFaultError) as err:
                 ps.end_invoke()
             assert (
-                str(err.value.reason) == "The Windows Remote Shell received a request to perform an "
-                "operation on a command identifier that does not exist. "
-                "Either the command has completed execution or the client "
-                "specified an invalid command identifier."
+                str(err.value.reason)
+                == "The Windows Remote Shell received a request to perform an "
+                + "operation on a command identifier that does not exist. "
+                + "Either the command has completed execution or the client "
+                + "specified an invalid command identifier."
             )
 
     @pytest.mark.parametrize(
@@ -988,7 +1002,7 @@ end {
         [[False, "test_psrp_disconnected_commands"]],
         indirect=True,
     )
-    def test_psrp_disconnected_commands(self, wsman_conn):
+    def test_psrp_disconnected_commands(self, wsman_conn: WSMan) -> None:
         pools = None
         try:
             script = "Write-Output 'a'; Start-Sleep -Seconds 5; Write-Output 'b'"
@@ -1020,9 +1034,10 @@ end {
                         with pytest.raises(InvalidPSRPOperation) as exc:
                             pipeline.create_nested_power_shell()
                         assert (
-                            str(exc.value) == "Cannot created a nested PowerShell pipeline "
-                            "from an existing pipeline that was connected to"
-                            " remotely"
+                            str(exc.value)
+                            == "Cannot created a nested PowerShell pipeline "
+                            + "from an existing pipeline that was connected to"
+                            + " remotely"
                         )
                         actual = pipeline.end_invoke()
                     else:
@@ -1035,8 +1050,8 @@ end {
                 pool.connect()
                 pool.close()
 
-    def test_add_parameters(self):
-        ps = PowerShell(RSPoolTest())
+    def test_add_parameters(self) -> None:
+        ps = PowerShell(rs_pool_test())
         ps.add_cmdlet("Test-Path")
         ps.add_parameters({"Path": "path", "ItemType": "Leaf"})
         assert len(ps.commands) == 1
@@ -1047,25 +1062,26 @@ end {
         assert args[0].name == "Path" or args[0].name == "ItemType"
         assert args[1].name == "Path" or args[1].name == "ItemType"
 
-    def test_connect_async_invalid_state(self):
-        ps = PowerShell(RSPoolTest())
+    def test_connect_async_invalid_state(self) -> None:
+        ps = PowerShell(rs_pool_test())
         with pytest.raises(InvalidPipelineStateError) as err:
             ps.connect()
         assert err.value.action == "connect to a disconnected pipeline"
         assert err.value.current_state == PSInvocationState.NOT_STARTED
         assert err.value.expected_state == PSInvocationState.DISCONNECTED
         assert (
-            str(err.value) == "Cannot 'connect to a disconnected pipeline' on the current "
-            "state 'NotStarted', expecting state(s): 'Disconnected'"
+            str(err.value)
+            == "Cannot 'connect to a disconnected pipeline' on the current "
+            + "state 'NotStarted', expecting state(s): 'Disconnected'"
         )
 
-    def test_close_not_started(self):
-        ps = PowerShell(RSPoolTest())
+    def test_close_not_started(self) -> None:
+        ps = PowerShell(rs_pool_test())
         ps.close()
         assert ps.state == PSInvocationState.NOT_STARTED
 
-    def test_close_invalid_state(self):
-        ps = PowerShell(RSPoolTest())
+    def test_close_invalid_state(self) -> None:
+        ps = PowerShell(rs_pool_test())
         ps.state = PSInvocationState.RUNNING
 
         with pytest.raises(InvalidPipelineStateError) as err:
@@ -1078,35 +1094,38 @@ end {
             PSInvocationState.FAILED,
         ]
         assert (
-            str(err.value) == "Cannot 'close a PowerShell pipeline' on the current "
-            "state 'Running', expecting state(s): 'Completed, Stopped, Failed'"
+            str(err.value)
+            == "Cannot 'close a PowerShell pipeline' on the current "
+            + "state 'Running', expecting state(s): 'Completed, Stopped, Failed'"
         )
 
-    def test_psrp_create_nested_invalid_state(self):
-        ps = PowerShell(RSPoolTest())
+    def test_psrp_create_nested_invalid_state(self) -> None:
+        ps = PowerShell(rs_pool_test())
         with pytest.raises(InvalidPipelineStateError) as err:
             ps.create_nested_power_shell()
         assert err.value.action == "create a nested PowerShell pipeline"
         assert err.value.current_state == PSInvocationState.NOT_STARTED
         assert err.value.expected_state == PSInvocationState.RUNNING
         assert (
-            str(err.value) == "Cannot 'create a nested PowerShell pipeline' on the current "
-            "state 'NotStarted', expecting state(s): 'Running'"
+            str(err.value)
+            == "Cannot 'create a nested PowerShell pipeline' on the current "
+            + "state 'NotStarted', expecting state(s): 'Running'"
         )
 
-    def test_psrp_create_nested_from_disconnect(self):
-        ps = PowerShell(RSPoolTest())
+    def test_psrp_create_nested_from_disconnect(self) -> None:
+        ps = PowerShell(rs_pool_test())
         ps.state = PSInvocationState.RUNNING
         ps._from_disconnect = True
         with pytest.raises(InvalidPSRPOperation) as err:
             ps.create_nested_power_shell()
         assert (
-            str(err.value) == "Cannot created a nested PowerShell pipeline from an existing "
-            "pipeline that was connected to remotely"
+            str(err.value)
+            == "Cannot created a nested PowerShell pipeline from an existing "
+            + "pipeline that was connected to remotely"
         )
 
-    def test_psrp_begin_invoke_invalid_state(self):
-        ps = PowerShell(RSPoolTest())
+    def test_psrp_begin_invoke_invalid_state(self) -> None:
+        ps = PowerShell(rs_pool_test())
         ps.state = PSInvocationState.DISCONNECTED
         with pytest.raises(InvalidPipelineStateError) as err:
             ps.begin_invoke()
@@ -1119,24 +1138,25 @@ end {
             PSInvocationState.FAILED,
         ]
         assert (
-            str(err.value) == "Cannot 'start a PowerShell pipeline' on the current state "
-            "'Disconnected', expecting state(s): 'NotStarted, Stopped, Completed, Failed'"
+            str(err.value)
+            == "Cannot 'start a PowerShell pipeline' on the current state "
+            + "'Disconnected', expecting state(s): 'NotStarted, Stopped, Completed, Failed'"
         )
 
-    def test_psrp_being_invoke_no_commands(self):
-        ps = PowerShell(RSPoolTest())
+    def test_psrp_being_invoke_no_commands(self) -> None:
+        ps = PowerShell(rs_pool_test())
         with pytest.raises(InvalidPSRPOperation) as err:
             ps.begin_invoke()
         assert str(err.value) == "Cannot invoke PowerShell without any commands being set"
 
-    def test_psrp_stop_already_stopped(self):
-        ps = PowerShell(RSPoolTest())
+    def test_psrp_stop_already_stopped(self) -> None:
+        ps = PowerShell(rs_pool_test())
         ps.state = PSInvocationState.STOPPED
         ps.stop()
         ps.state = PSInvocationState.STOPPING
 
-    def test_psrp_stop_non_running_pipeline(self):
-        ps = PowerShell(RSPoolTest())
+    def test_psrp_stop_non_running_pipeline(self) -> None:
+        ps = PowerShell(rs_pool_test())
         states = [
             PSInvocationState.NOT_STARTED,
             PSInvocationState.COMPLETED,
@@ -1159,12 +1179,13 @@ end {
             assert err.value.current_state == state
             assert err.value.expected_state == PSInvocationState.RUNNING
             assert (
-                str(err.value) == "Cannot 'stop a running pipeline' on the current state '%s',"
-                " expecting state(s): 'Running'" % state_msg[state]
+                str(err.value)
+                == ("Cannot 'stop a running pipeline' on the current state '%s'," + " expecting state(s): 'Running'")
+                % state_msg[state]
             )
 
-    def test_set_merge_to_invalid_to(self):
-        ps = PowerShell(RSPoolTest())
+    def test_set_merge_to_invalid_to(self) -> None:
+        ps = PowerShell(rs_pool_test())
         with pytest.raises(InvalidPSRPOperation) as err:
             ps._set_merge_to("error", "fake", None)
         assert str(err.value) == "Invalid merge to option 'fake', valid values none, null, output"
@@ -1173,19 +1194,20 @@ end {
             ps._set_merge_to("error", "fake", ["option1", "option2"])
         assert str(err.value) == "Invalid merge to option 'fake', valid values option1, option2"
 
-    def test_set_merge_to_invalid_protocol(self):
-        ps = PowerShell(RSPoolTest())
+    def test_set_merge_to_invalid_protocol(self) -> None:
+        ps = PowerShell(rs_pool_test())
         with pytest.raises(InvalidPSRPOperation) as err:
             ps._set_merge_to("error", "output", None, "3.0")
         assert (
-            str(err.value) == "Merge option for 'error' is not supported "
-            "in the current protocol version 2.3, "
-            "minimum version required 3.0"
+            str(err.value)
+            == "Merge option for 'error' is not supported "
+            + "in the current protocol version 2.3, "
+            + "minimum version required 3.0"
         )
 
 
-class TestFragmenter(object):
-    def test_fragment_one_one_fragment(self):
+class TestFragmenter:
+    def test_fragment_one_one_fragment(self) -> None:
         serial = Serializer()
         fragmenter = Fragmenter(70, serial)
         empty_uuid = "00000000-0000-0000-0000-000000000000"
@@ -1194,19 +1216,19 @@ class TestFragmenter(object):
         actual = fragmenter.fragment(pipeline_input, empty_uuid)
         assert actual == [
             b"\x00\x00\x00\x00\x00\x00\x00\x01"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x03"
-            b"\x00\x00\x00\x31"
-            b"\x02\x00\x00\x00"
-            b"\x02\x10\x04\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"<S>12</S>"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x03"
+            + b"\x00\x00\x00\x31"
+            + b"\x02\x00\x00\x00"
+            + b"\x02\x10\x04\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"<S>12</S>"
         ]
 
-    def test_fragment_one_multiple_fragments(self):
+    def test_fragment_one_multiple_fragments(self) -> None:
         serial = Serializer()
         fragmenter = Fragmenter(70, serial)
         empty_uuid = "00000000-0000-0000-0000-000000000000"
@@ -1215,20 +1237,20 @@ class TestFragmenter(object):
         actual = fragmenter.fragment(pipeline_input, empty_uuid)
         assert actual == [
             b"\x00\x00\x00\x00\x00\x00\x00\x01"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x01"
-            b"\x00\x00\x00\x31"
-            b"\x02\x00\x00\x00"
-            b"\x02\x10\x04\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"<S>1234</",
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x01"
+            + b"\x00\x00\x00\x31"
+            + b"\x02\x00\x00\x00"
+            + b"\x02\x10\x04\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"<S>1234</",
             b"\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x01\x02\x00\x00\x00\x02S>",
         ]
 
-    def test_fragment_really_large(self):
+    def test_fragment_really_large(self) -> None:
         serial = Serializer()
         fragmenter = Fragmenter(70, serial)
         empty_uuid = "00000000-0000-0000-0000-000000000000"
@@ -1237,29 +1259,25 @@ class TestFragmenter(object):
         actual = fragmenter.fragment(pipeline_input, empty_uuid)
         assert actual == [
             b"\x00\x00\x00\x00\x00\x00\x00\x01"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x01"
-            b"\x00\x00\x00\x31"
-            b"\x02\x00\x00\x00"
-            b"\x02\x10\x04\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"<S>aaaaaa",
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x01"
+            + b"\x00\x00\x00\x31"
+            + b"\x02\x00\x00\x00"
+            + b"\x02\x10\x04\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"<S>aaaaaa",
             b"\x00\x00\x00\x00\x00\x00\x00\x01"
-            b"\x00\x00\x00\x00\x00\x00\x00\x01"
-            b"\x00"
-            b"\x00\x00\x00\x31"
-            b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            b"\x00\x00\x00\x00\x00\x00\x00\x01"
-            b"\x00\x00\x00\x00\x00\x00\x00\x02"
-            b"\x02"
-            b"\x00\x00\x00\x09"
-            b"aaaaa</S>",
+            + b"\x00\x00\x00\x00\x00\x00\x00\x01"
+            + b"\x00"
+            + b"\x00\x00\x00\x31"
+            + b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            b"\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x02\x02\x00\x00\x00\x09aaaaa</S>",
         ]
 
-    def test_fragment_multiple(self):
+    def test_fragment_multiple(self) -> None:
         serial = Serializer()
         fragmenter = Fragmenter(140, serial)
         empty_uuid = "00000000-0000-0000-0000-000000000000"
@@ -1272,69 +1290,69 @@ class TestFragmenter(object):
         assert actual == [
             # actual 1 should fit both msg 1 and 2 exactly
             b"\x00\x00\x00\x00\x00\x00\x00\x01"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x03"
-            b"\x00\x00\x00\x31"
-            b"\x02\x00\x00\x00"
-            b"\x02\x10\x04\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"<S>12</S>"
-            b"\x00\x00\x00\x00\x00\x00\x00\x02"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x03"
-            b"\x00\x00\x00\x31"
-            b"\x02\x00\x00\x00"
-            b"\x02\x10\x04\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"<S>34</S>",
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x03"
+            + b"\x00\x00\x00\x31"
+            + b"\x02\x00\x00\x00"
+            + b"\x02\x10\x04\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"<S>12</S>"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x02"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x03"
+            + b"\x00\x00\x00\x31"
+            + b"\x02\x00\x00\x00"
+            + b"\x02\x10\x04\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"<S>34</S>",
             # actual 2 should fit msg 3 and the start of msg 4
             b"\x00\x00\x00\x00\x00\x00\x00\x03"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x03"
-            b"\x00\x00\x00\x32"
-            b"\x02\x00\x00\x00"
-            b"\x02\x10\x04\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"<S>567</S>"
-            b"\x00\x00\x00\x00\x00\x00\x00\x04"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x01"
-            b"\x00\x00\x00\x30"
-            b"\x02\x00\x00\x00"
-            b"\x02\x10\x04\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"<S>890</",
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x03"
+            + b"\x00\x00\x00\x32"
+            + b"\x02\x00\x00\x00"
+            + b"\x02\x10\x04\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"<S>567</S>"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x04"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x01"
+            + b"\x00\x00\x00\x30"
+            + b"\x02\x00\x00\x00"
+            + b"\x02\x10\x04\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"<S>890</",
             # actual 3 should contain the rest of msg 4
             b"\x00\x00\x00\x00\x00\x00\x00\x04\x00\x00\x00\x00\x00\x00\x00\x01\x02\x00\x00\x00\x02S>",
         ]
 
-    def test_defragment_one_fragment(self):
+    def test_defragment_one_fragment(self) -> None:
         serial = Serializer()
         fragmenter = Fragmenter(70, serial)
         fragments = [
             b"\x00\x00\x00\x00\x00\x00\x00\x01"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x03"
-            b"\x00\x00\x00\x31"
-            b"\x02\x00\x00\x00"
-            b"\x02\x10\x04\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"<S>12</S>"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x03"
+            + b"\x00\x00\x00\x31"
+            + b"\x02\x00\x00\x00"
+            + b"\x02\x10\x04\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"<S>12</S>"
         ]
         actual = []
         for fragment in fragments:
@@ -1344,21 +1362,21 @@ class TestFragmenter(object):
         assert actual[0].message_type == MessageType.PIPELINE_INPUT
         assert actual[0].data.data == "12"
 
-    def test_defragment_two_fragments_one_message(self):
+    def test_defragment_two_fragments_one_message(self) -> None:
         serial = Serializer()
         fragmenter = Fragmenter(70, serial)
         fragments = [
             b"\x00\x00\x00\x00\x00\x00\x00\x01"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x01"
-            b"\x00\x00\x00\x31"
-            b"\x02\x00\x00\x00"
-            b"\x02\x10\x04\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"<S>1234</",
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x01"
+            + b"\x00\x00\x00\x31"
+            + b"\x02\x00\x00\x00"
+            + b"\x02\x10\x04\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"<S>1234</",
             b"\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x01\x02\x00\x00\x00\x02S>",
         ]
         actual = []
@@ -1369,31 +1387,27 @@ class TestFragmenter(object):
         assert actual[0].message_type == MessageType.PIPELINE_INPUT
         assert actual[0].data.data == "1234"
 
-    def test_defragment_large_message(self):
+    def test_defragment_large_message(self) -> None:
         serial = Serializer()
         fragmenter = Fragmenter(70, serial)
         fragments = [
             b"\x00\x00\x00\x00\x00\x00\x00\x01"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x01"
-            b"\x00\x00\x00\x31"
-            b"\x02\x00\x00\x00"
-            b"\x02\x10\x04\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"<S>aaaaaa",
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x01"
+            + b"\x00\x00\x00\x31"
+            + b"\x02\x00\x00\x00"
+            + b"\x02\x10\x04\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"<S>aaaaaa",
             b"\x00\x00\x00\x00\x00\x00\x00\x01"
-            b"\x00\x00\x00\x00\x00\x00\x00\x01"
-            b"\x00"
-            b"\x00\x00\x00\x31"
-            b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            b"\x00\x00\x00\x00\x00\x00\x00\x01"
-            b"\x00\x00\x00\x00\x00\x00\x00\x02"
-            b"\x02"
-            b"\x00\x00\x00\x09"
-            b"aaaaa</S>",
+            + b"\x00\x00\x00\x00\x00\x00\x00\x01"
+            + b"\x00"
+            + b"\x00\x00\x00\x31"
+            + b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            b"\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x02\x02\x00\x00\x00\x09aaaaa</S>",
         ]
         actual = []
         for fragment in fragments:
@@ -1403,56 +1417,56 @@ class TestFragmenter(object):
         assert actual[0].message_type == MessageType.PIPELINE_INPUT
         assert actual[0].data.data == "a" * 60
 
-    def test_defragment_multiple_fragments_multiple_messages(self):
+    def test_defragment_multiple_fragments_multiple_messages(self) -> None:
         serial = Serializer()
         fragmenter = Fragmenter(140, serial)
         fragments = [
             # actual 1 should fit both msg 1 and 2 exactly
             b"\x00\x00\x00\x00\x00\x00\x00\x01"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x03"
-            b"\x00\x00\x00\x31"
-            b"\x02\x00\x00\x00"
-            b"\x02\x10\x04\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"<S>12</S>"
-            b"\x00\x00\x00\x00\x00\x00\x00\x02"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x03"
-            b"\x00\x00\x00\x31"
-            b"\x02\x00\x00\x00"
-            b"\x02\x10\x04\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"<S>34</S>",
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x03"
+            + b"\x00\x00\x00\x31"
+            + b"\x02\x00\x00\x00"
+            + b"\x02\x10\x04\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"<S>12</S>"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x02"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x03"
+            + b"\x00\x00\x00\x31"
+            + b"\x02\x00\x00\x00"
+            + b"\x02\x10\x04\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"<S>34</S>",
             # actual 2 should fit msg 3 and the start of msg 4
             b"\x00\x00\x00\x00\x00\x00\x00\x03"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x03"
-            b"\x00\x00\x00\x32"
-            b"\x02\x00\x00\x00"
-            b"\x02\x10\x04\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"<S>567</S>"
-            b"\x00\x00\x00\x00\x00\x00\x00\x04"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x01"
-            b"\x00\x00\x00\x30"
-            b"\x02\x00\x00\x00"
-            b"\x02\x10\x04\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"<S>890</",
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x03"
+            + b"\x00\x00\x00\x32"
+            + b"\x02\x00\x00\x00"
+            + b"\x02\x10\x04\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"<S>567</S>"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x04"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x01"
+            + b"\x00\x00\x00\x30"
+            + b"\x02\x00\x00\x00"
+            + b"\x02\x10\x04\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"<S>890</",
             # actual 3 should contain the rest of msg 4
             b"\x00\x00\x00\x00\x00\x00\x00\x04\x00\x00\x00\x00\x00\x00\x00\x01\x02\x00\x00\x00\x02S>",
         ]
@@ -1470,31 +1484,27 @@ class TestFragmenter(object):
         assert actual[3].message_type == MessageType.PIPELINE_INPUT
         assert actual[3].data.data == "890"
 
-    def test_defragment_invalid_frag_id(self):
+    def test_defragment_invalid_frag_id(self) -> None:
         serial = Serializer()
         fragmenter = Fragmenter(70, serial)
         fragments = [
             b"\x00\x00\x00\x00\x00\x00\x00\x01"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x01"
-            b"\x00\x00\x00\x31"
-            b"\x02\x00\x00\x00"
-            b"\x02\x10\x04\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"\x00\x00\x00\x00\x00\x00\x00\x00"
-            b"<S>aaaaaa",
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x01"
+            + b"\x00\x00\x00\x31"
+            + b"\x02\x00\x00\x00"
+            + b"\x02\x10\x04\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            + b"<S>aaaaaa",
+            b"\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x02\x02\x00\x00\x00\x09aaaaa</S>",
             b"\x00\x00\x00\x00\x00\x00\x00\x01"
-            b"\x00\x00\x00\x00\x00\x00\x00\x02"
-            b"\x02"
-            b"\x00\x00\x00\x09"
-            b"aaaaa</S>",
-            b"\x00\x00\x00\x00\x00\x00\x00\x01"
-            b"\x00\x00\x00\x00\x00\x00\x00\x01"
-            b"\x00"
-            b"\x00\x00\x00\x31"
-            b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            + b"\x00\x00\x00\x00\x00\x00\x00\x01"
+            + b"\x00"
+            + b"\x00\x00\x00\x31"
+            + b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         ]
         fragmenter.defragment(fragments[0])
         with pytest.raises(FragmentError) as err:

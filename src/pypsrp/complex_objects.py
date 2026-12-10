@@ -1,19 +1,19 @@
 # Copyright: (c) 2018, Jordan Borean (@jborean93) <jborean93@gmail.com>
 # MIT License (see LICENSE or https://opensource.org/licenses/MIT)
 
-import typing
+import typing as t
 from copy import deepcopy
 
 from pypsrp._utils import to_string, version_equal_or_newer
 
 
-class ObjectMeta(object):
+class ObjectMeta:
     def __init__(
         self,
         tag: str = "*",
-        name: typing.Optional[str] = None,
+        name: str | None = None,
         optional: bool = False,
-        object: typing.Any = None,
+        object: t.Any = None,
     ) -> None:
         self.tag = tag
         self.name = name
@@ -25,12 +25,12 @@ class ListMeta(ObjectMeta):
     def __init__(
         self,
         obj_type: str = "LST",
-        name: typing.Optional[str] = None,
+        name: str | None = None,
         optional: bool = False,
-        list_value_meta: typing.Optional[ObjectMeta] = None,
-        list_types: typing.Optional[typing.List[str]] = None,
+        list_value_meta: ObjectMeta | None = None,
+        list_types: list[str] | None = None,
     ) -> None:
-        super(ListMeta, self).__init__(obj_type, name, optional)
+        super().__init__(obj_type, name, optional)
 
         if list_value_meta is None:
             self.list_value_meta = ObjectMeta()
@@ -46,39 +46,39 @@ class ListMeta(ObjectMeta):
 class StackMeta(ListMeta):
     def __init__(
         self,
-        name: typing.Optional[str] = None,
+        name: str | None = None,
         optional: bool = False,
-        list_value_meta: typing.Optional[ObjectMeta] = None,
-        list_types: typing.Optional[typing.List[str]] = None,
+        list_value_meta: ObjectMeta | None = None,
+        list_types: list[str] | None = None,
     ) -> None:
         if list_types is None:
             list_types = ["System.Collections.Stack", "System.Object"]
-        super(StackMeta, self).__init__("STK", name, optional, list_value_meta, list_types)
+        super().__init__("STK", name, optional, list_value_meta, list_types)
 
 
 class QueueMeta(ListMeta):
     def __init__(
         self,
-        name: typing.Optional[str] = None,
+        name: str | None = None,
         optional: bool = False,
-        list_value_meta: typing.Optional[ObjectMeta] = None,
-        list_types: typing.Optional[typing.List[str]] = None,
+        list_value_meta: ObjectMeta | None = None,
+        list_types: list[str] | None = None,
     ) -> None:
         if list_types is None:
             list_types = ["System.Collections.Queue", "System.Object"]
-        super(QueueMeta, self).__init__("QUE", name, optional, list_value_meta, list_types)
+        super().__init__("QUE", name, optional, list_value_meta, list_types)
 
 
 class DictionaryMeta(ObjectMeta):
     def __init__(
         self,
-        name: typing.Optional[str] = None,
+        name: str | None = None,
         optional: bool = False,
-        dict_key_meta: typing.Optional[ObjectMeta] = None,
-        dict_value_meta: typing.Optional[ObjectMeta] = None,
-        dict_types: typing.Optional[typing.List[str]] = None,
+        dict_key_meta: ObjectMeta | None = None,
+        dict_value_meta: ObjectMeta | None = None,
+        dict_types: list[str] | None = None,
     ) -> None:
-        super(DictionaryMeta, self).__init__("DCT", name, optional)
+        super().__init__("DCT", name, optional)
         if dict_key_meta is None:
             self.dict_key_meta = ObjectMeta(name="Key")
         else:
@@ -95,14 +95,14 @@ class DictionaryMeta(ObjectMeta):
             self.dict_types = dict_types
 
 
-class ComplexObject(object):
+class ComplexObject:
     def __init__(self) -> None:
-        self._adapted_properties: typing.Tuple[typing.Tuple[str, ObjectMeta], ...] = ()
-        self._extended_properties: typing.Tuple[typing.Tuple[str, ObjectMeta], ...] = ()
-        self._property_sets: typing.Tuple[typing.Tuple[str, ObjectMeta], ...] = ()
-        self._types: typing.List[str] = []
+        self._adapted_properties: tuple[tuple[str, ObjectMeta], ...] = ()
+        self._extended_properties: tuple[tuple[str, ObjectMeta], ...] = ()
+        self._property_sets: tuple[tuple[str, ObjectMeta], ...] = ()
+        self._types: list[str] = []
         self._to_string = None
-        self._xml: typing.Optional[str] = None  # only populated on deserialization
+        self._xml: str | None = None  # only populated on deserialization
 
     def __str__(self) -> str:
         return to_string(self._to_string)
@@ -110,12 +110,12 @@ class ComplexObject(object):
 
 class GenericComplexObject(ComplexObject):
     def __init__(self) -> None:
-        super(GenericComplexObject, self).__init__()
-        self.property_sets: typing.List[typing.Any] = []
-        self.extended_properties: typing.Dict[str, typing.Any] = {}
-        self.adapted_properties: typing.Dict[str, typing.Any] = {}
-        self.to_string: typing.Optional[str] = None
-        self.types: typing.List[str] = []
+        super().__init__()
+        self.property_sets: list[t.Any] = []
+        self.extended_properties: dict[str, t.Any] = {}
+        self.adapted_properties: dict[str, t.Any] = {}
+        self.to_string: str | None = None
+        self.types: list[str] = []
 
     def __str__(self) -> str:
         return to_string(self.to_string)
@@ -124,11 +124,11 @@ class GenericComplexObject(ComplexObject):
 class Enum(ComplexObject):
     def __init__(
         self,
-        enum_type: typing.Optional[str],
-        string_map: typing.Dict[int, str],
-        **kwargs: typing.Any,
+        enum_type: str | None,
+        string_map: dict[int, str],
+        **kwargs: t.Any,
     ) -> None:
-        super(Enum, self).__init__()
+        super().__init__()
         self._types = ["System.Enum", "System.ValueType", "System.Object"]
         if enum_type is not None:
             self._types.insert(0, enum_type)
@@ -138,7 +138,7 @@ class Enum(ComplexObject):
 
         self.value = kwargs.get("value")
 
-    @property  # type: ignore[override]
+    @property
     def _to_string(self) -> str:
         try:
             return self._string_map[self.value or 0]
@@ -156,7 +156,7 @@ class Enum(ComplexObject):
 class Coordinates(ComplexObject):
     def __init__(
         self,
-        **kwargs: typing.Any,
+        **kwargs: t.Any,
     ) -> None:
         """
         [MS-PSRP] 2.2.3.1 Coordinates
@@ -165,7 +165,7 @@ class Coordinates(ComplexObject):
         :param x: The X coordinate (0 is the leftmost column)
         :param y: The Y coordinate (0 is the topmost row)
         """
-        super(Coordinates, self).__init__()
+        super().__init__()
         self._adapted_properties = (
             ("x", ObjectMeta("I32", name="X")),
             ("y", ObjectMeta("I32", name="Y")),
@@ -176,7 +176,7 @@ class Coordinates(ComplexObject):
 
 
 class Size(ComplexObject):
-    def __init__(self, **kwargs: typing.Any) -> None:
+    def __init__(self, **kwargs: t.Any) -> None:
         """
         [MS-PSRP] 2.2.3.2 Size
         https://msdn.microsoft.com/en-us/library/dd305083.aspx
@@ -184,7 +184,7 @@ class Size(ComplexObject):
         :param width: The width of the size
         :param height: The height of the size
         """
-        super(Size, self).__init__()
+        super().__init__()
         self._adapted_properties = (
             ("width", ObjectMeta("I32", name="Width")),
             ("height", ObjectMeta("I32", name="Height")),
@@ -214,7 +214,7 @@ class Color(Enum):
 
     def __init__(
         self,
-        **kwargs: typing.Any,
+        **kwargs: t.Any,
     ) -> None:
         """
         [MS-PSRP] 2.2.3.3 Color
@@ -240,10 +240,10 @@ class Color(Enum):
             14: "Yellow",
             15: "White",
         }
-        super(Color, self).__init__("System.ConsoleColor", string_map, **kwargs)
+        super().__init__("System.ConsoleColor", string_map, **kwargs)
 
 
-class RunspacePoolState(object):
+class RunspacePoolState:
     BEFORE_OPEN = 0
     OPENING = 1
     OPENED = 2
@@ -255,7 +255,7 @@ class RunspacePoolState(object):
     CONNECTING = 8
     DISCONNECTED = 9
 
-    def __init__(self, state):
+    def __init__(self, state: int) -> None:
         """
         [MS-PSRP] 2.2.3.4 RunspacePoolState
         https://msdn.microsoft.com/en-us/library/dd341723.aspx
@@ -266,7 +266,7 @@ class RunspacePoolState(object):
         """
         self.state = state
 
-    def __str__(self):
+    def __str__(self) -> str:
         return {
             0: "BeforeOpen",
             1: "Opening",
@@ -281,7 +281,7 @@ class RunspacePoolState(object):
         }[self.state]
 
 
-class PSInvocationState(object):
+class PSInvocationState:
     NOT_STARTED = 0
     RUNNING = 1
     STOPPING = 2
@@ -290,7 +290,7 @@ class PSInvocationState(object):
     FAILED = 5
     DISCONNECTED = 6
 
-    def __init__(self, state):
+    def __init__(self, state: int) -> None:
         """
         [MS-PSRP] 2.2.3.5 PSInvocationState
         https://msdn.microsoft.com/en-us/library/dd341651.aspx
@@ -301,7 +301,7 @@ class PSInvocationState(object):
         """
         self.state = state
 
-    def __str__(self):
+    def __str__(self) -> str:
         return {
             0: "NotStarted",
             1: "Running",
@@ -321,7 +321,7 @@ class PSThreadOptions(Enum):
 
     def __init__(
         self,
-        **kwargs: typing.Any,
+        **kwargs: t.Any,
     ) -> None:
         """
         [MS-PSRP] 2.2.3.6 PSThreadOptions
@@ -330,9 +330,7 @@ class PSThreadOptions(Enum):
         :param value: The enum value for PS Thread Options
         """
         string_map = {0: "Default", 1: "UseNewThread", 2: "ReuseThread", 3: "UseCurrentThread"}
-        super(PSThreadOptions, self).__init__(
-            "System.Management.Automation.Runspaces.PSThreadOptions", string_map, **kwargs
-        )
+        super().__init__("System.Management.Automation.Runspaces.PSThreadOptions", string_map, **kwargs)
 
 
 class ApartmentState(Enum):
@@ -342,7 +340,7 @@ class ApartmentState(Enum):
 
     def __init__(
         self,
-        **kwargs: typing.Any,
+        **kwargs: t.Any,
     ) -> None:
         """
         [MS-PSRP] 2.2.3.7 ApartmentState
@@ -351,9 +349,7 @@ class ApartmentState(Enum):
         :param value: The enum value for Apartment State
         """
         string_map = {0: "STA", 1: "MTA", 2: "UNKNOWN"}
-        super(ApartmentState, self).__init__(
-            "System.Management.Automation.Runspaces.ApartmentState", string_map, **kwargs
-        )
+        super().__init__("System.Management.Automation.Runspaces.ApartmentState", string_map, **kwargs)
 
 
 class RemoteStreamOptions(Enum):
@@ -365,7 +361,7 @@ class RemoteStreamOptions(Enum):
 
     def __init__(
         self,
-        **kwargs: typing.Any,
+        **kwargs: t.Any,
     ) -> None:
         """
         [MS-PSRP] 2.2.3.8 RemoteStreamOptions
@@ -373,11 +369,9 @@ class RemoteStreamOptions(Enum):
 
         :param value: The initial RemoteStreamOption to set
         """
-        super(RemoteStreamOptions, self).__init__(
-            "System.Management.Automation.Runspaces.RemoteStreamOptions", {}, **kwargs
-        )
+        super().__init__("System.Management.Automation.Runspaces.RemoteStreamOptions", {}, **kwargs)
 
-    @property  # type: ignore[override]
+    @property
     def _to_string(self) -> str:
         if self.value == 15:
             return "AddInvocationInfo"
@@ -395,15 +389,15 @@ class RemoteStreamOptions(Enum):
         return ", ".join(values)
 
     @_to_string.setter
-    def _to_string(self, value):
+    def _to_string(self, value: str) -> None:
         pass
 
 
 class Pipeline(ComplexObject):
     class _ExtraCmds(ComplexObject):
-        def __init__(self, **kwargs):
+        def __init__(self, **kwargs: t.Any) -> None:
             # Used to encapsulate ExtraCmds in the structure required
-            super(Pipeline._ExtraCmds, self).__init__()
+            super().__init__()
             self._extended_properties = (
                 (
                     "cmds",
@@ -411,20 +405,22 @@ class Pipeline(ComplexObject):
                         name="Cmds",
                         list_value_meta=ObjectMeta("Obj", object=Command),
                         list_types=[
-                            "System.Collections.Generic.List`1[["
-                            "System.Management.Automation.PSObject, "
-                            "System.Management.Automation, Version=1.0.0.0, "
-                            "Culture=neutral, PublicKeyToken=31bf3856ad364e35]]",
+                            (
+                                "System.Collections.Generic.List`1[["
+                                "System.Management.Automation.PSObject, "
+                                "System.Management.Automation, Version=1.0.0.0, "
+                                "Culture=neutral, PublicKeyToken=31bf3856ad364e35]]"
+                            ),
                             "System.Object",
                         ],
                     ),
                 ),
             )
-            self.cmds = kwargs.get("cmds")
+            self.cmds: list[Command] | None = kwargs.get("cmds")
 
     def __init__(
         self,
-        **kwargs: typing.Any,
+        **kwargs: t.Any,
     ) -> None:
         """
         [MS-PSRP] 2.2.3.11 Pipeline
@@ -436,13 +432,15 @@ class Pipeline(ComplexObject):
         :param redirect_err_to_out: Whether to redirect the global
             error output pipe to the commands error output pipe.
         """
-        super(Pipeline, self).__init__()
+        super().__init__()
         cmd_types = [
-            "System.Collections.Generic.List`1[["
-            "System.Management.Automation.PSObject, "
-            "System.Management.Automation, "
-            "Version=1.0.0.0, Culture=neutral, "
-            "PublicKeyToken=31bf3856ad364e35]]",
+            (
+                "System.Collections.Generic.List`1[["
+                "System.Management.Automation.PSObject, "
+                "System.Management.Automation, "
+                "Version=1.0.0.0, Culture=neutral, "
+                "PublicKeyToken=31bf3856ad364e35]]"
+            ),
             "System.Object",
         ]
 
@@ -461,17 +459,17 @@ class Pipeline(ComplexObject):
             ("redirect_err_to_out", ObjectMeta("B", name="RedirectShellErrorOutputPipe")),
         )
         self.is_nested = kwargs.get("is_nested")
-        self.commands = kwargs.get("cmds")
+        self.commands: list[Command] | None = kwargs.get("cmds")
         self.history = kwargs.get("history")
         self.redirect_err_to_out = kwargs.get("redirect_err_to_out")
 
     @property
-    def _cmds(self):
+    def _cmds(self) -> list["Command"]:
         # Cmds is always the first statement
         return self._get_statements()[0]
 
     @_cmds.setter
-    def _cmds(self, value):
+    def _cmds(self, value: list["Command"]) -> None:
         # if commands is already set then that means ExtraCmds was present and
         # has already been set
         if self.commands and len(self.commands) > 0:
@@ -481,7 +479,7 @@ class Pipeline(ComplexObject):
         self.commands = value
 
     @property
-    def _extra_cmds(self):
+    def _extra_cmds(self) -> list[_ExtraCmds] | None:
         statements = self._get_statements()
 
         # ExtraCmds is only set if we have more than 1 statement, not present
@@ -493,25 +491,29 @@ class Pipeline(ComplexObject):
             return extra
 
     @_extra_cmds.setter
-    def _extra_cmds(self, value):
+    def _extra_cmds(self, value: list[_ExtraCmds] | None) -> None:
         # check if extra_cmds was actually set and return if it wasn't
         if value is None:
             return
 
-        commands = []
+        commands: list[Command] = []
         for statement in value:
-            for command in statement.cmds:
+            # cmds is always set on deserialized ExtraCmds entries
+            for command in t.cast("list[Command]", statement.cmds):
                 commands.append(command)
             commands[-1].end_of_statement = True
         self.commands = commands
 
-    def _get_statements(self):
-        statements = []
-        current_statement = []
+    def _get_statements(self) -> list[list["Command"]]:
+        statements: list[list[Command]] = []
+        current_statement: list[Command] = []
+
+        # commands must be set before the pipeline is serialized
+        pipeline_commands = t.cast("list[Command]", self.commands)
 
         # set the last command to be the end of the statement
-        self.commands[-1].end_of_statement = True
-        for command in self.commands:
+        pipeline_commands[-1].end_of_statement = True
+        for command in pipeline_commands:
             # need to use deepcopy as the values can be appended to multiple
             # parents and in lxml that removes it from the original parent,
             # whereas this will create a copy of the statement for each parent
@@ -526,9 +528,9 @@ class Pipeline(ComplexObject):
 class Command(ComplexObject):
     def __init__(
         self,
-        cmd: typing.Optional[str] = None,
+        cmd: str | None = None,
         protocol_version: str = "2.3",
-        **kwargs: typing.Any,
+        **kwargs: t.Any,
     ) -> None:
         """
         [MS-PSRP] 2.2.3.12 Command
@@ -557,13 +559,15 @@ class Command(ComplexObject):
         :param end_of_statement: Whether this command is the last in the
             current statement
         """
-        super(Command, self).__init__()
+        super().__init__()
         arg_types = [
-            "System.Collections.Generic.List`1[["
-            "System.Management.Automation.PSObject, "
-            "System.Management.Automation, "
-            "Version=1.0.0.0, Culture=neutral, "
-            "PublicKeyToken=31bf3856ad364e35]]",
+            (
+                "System.Collections.Generic.List`1[["
+                "System.Management.Automation.PSObject, "
+                "System.Management.Automation, "
+                "Version=1.0.0.0, Culture=neutral, "
+                "PublicKeyToken=31bf3856ad364e35]]"
+            ),
             "System.Object",
         ]
         extended_properties = [
@@ -635,8 +639,8 @@ class Command(ComplexObject):
 class CommandParameter(ComplexObject):
     def __init__(
         self,
-        name: typing.Optional[str] = None,
-        value: typing.Any = None,
+        name: str | None = None,
+        value: t.Any = None,
     ) -> None:
         """
         [MS-PSRP] 2.2.3.13 Command Parameter
@@ -646,7 +650,7 @@ class CommandParameter(ComplexObject):
         :param value: The value of the parameter, can be any primitive type
             or Complex Object, Null for no value
         """
-        super(CommandParameter, self).__init__()
+        super().__init__()
         self._extended_properties = (
             ("name", ObjectMeta("S", name="N")),
             ("value", ObjectMeta(name="V")),
@@ -659,8 +663,8 @@ class CommandParameter(ComplexObject):
 # this contains some sub classes that are specific to the serialized form
 class _HostDefaultData(ComplexObject):
     class _DictValue(ComplexObject):
-        def __init__(self, **kwargs):
-            super(_HostDefaultData._DictValue, self).__init__()
+        def __init__(self, **kwargs: t.Any) -> None:
+            super().__init__()
             self._extended_properties = (
                 ("value_type", ObjectMeta("S", name="T")),
                 ("value", ObjectMeta(name="V")),
@@ -669,8 +673,8 @@ class _HostDefaultData(ComplexObject):
             self.value = kwargs.get("value")
 
     class _Color(ComplexObject):
-        def __init__(self, color):
-            super(_HostDefaultData._Color, self).__init__()
+        def __init__(self, color: Color) -> None:
+            super().__init__()
             self._extended_properties = (
                 ("type", ObjectMeta("S", name="T")),
                 ("color", ObjectMeta("I32", name="V")),
@@ -679,8 +683,8 @@ class _HostDefaultData(ComplexObject):
             self.color = color.value
 
     class _Coordinates(ComplexObject):
-        def __init__(self, coordinates):
-            super(_HostDefaultData._Coordinates, self).__init__()
+        def __init__(self, coordinates: Coordinates) -> None:
+            super().__init__()
             self._extended_properties = (
                 ("type", ObjectMeta("S", name="T")),
                 ("value", ObjectMeta("ObjDynamic", name="V", object=GenericComplexObject)),
@@ -691,8 +695,8 @@ class _HostDefaultData(ComplexObject):
             self.value.extended_properties["y"] = coordinates.y
 
     class _Size(ComplexObject):
-        def __init__(self, size):
-            super(_HostDefaultData._Size, self).__init__()
+        def __init__(self, size: Size) -> None:
+            super().__init__()
             self._extended_properties = (
                 ("type", ObjectMeta("S", name="T")),
                 ("value", ObjectMeta("ObjDynamic", name="V", object=GenericComplexObject)),
@@ -702,13 +706,14 @@ class _HostDefaultData(ComplexObject):
             self.value.extended_properties["width"] = size.width
             self.value.extended_properties["height"] = size.height
 
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: t.Any) -> None:
         # Used by HostInfo to encapsulate the host info values inside a
         # special object required by PSRP
-        super(_HostDefaultData, self).__init__()
+        super().__init__()
         key_meta = ObjectMeta("I32", name="Key")
         self._extended_properties = (("_host_dict", DictionaryMeta(name="data", dict_key_meta=key_meta)),)
-        self.raw_ui = kwargs.get("raw_ui")
+        # pypsrp.host.PSHostRawUserInterface, not imported due to an import cycle
+        self.raw_ui: t.Any = kwargs.get("raw_ui")
 
     @property
     def _host_dict(self):
@@ -729,7 +734,7 @@ class _HostDefaultData(ComplexObject):
 class HostInfo(ComplexObject):
     def __init__(
         self,
-        **kwargs: typing.Any,
+        **kwargs: t.Any,
     ) -> None:
         """
         [MS-PSRP] 2.2.3.14 HostInfo
@@ -738,7 +743,7 @@ class HostInfo(ComplexObject):
         :param host: An implementation of pypsrp.host.PSHost that defines the
             local host
         """
-        super(HostInfo, self).__init__()
+        super().__init__()
         self._extended_properties = (
             ("_host_data", ObjectMeta("Obj", name="_hostDefaultData", optional=True, object=_HostDefaultData)),
             ("_is_host_null", ObjectMeta("B", name="_isHostNull")),
@@ -746,7 +751,8 @@ class HostInfo(ComplexObject):
             ("_is_host_raw_ui_null", ObjectMeta("B", name="_isHostRawUINull")),
             ("_use_runspace_host", ObjectMeta("B", name="_useRunspaceHost")),
         )
-        self.host = kwargs.get("host", None)
+        # pypsrp.host.PSHost, not imported due to an import cycle
+        self.host: t.Any = kwargs.get("host", None)
 
     @property
     def _is_host_null(self):
@@ -771,7 +777,7 @@ class HostInfo(ComplexObject):
         return self.host is None
 
     @property
-    def _host_data(self):
+    def _host_data(self) -> _HostDefaultData | None:
         if self._is_host_raw_ui_null:
             return None
         else:
@@ -780,12 +786,12 @@ class HostInfo(ComplexObject):
 
 
 class ErrorRecord(ComplexObject):
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: t.Any) -> None:
         """
         [MS-PSRP] 2.2.3.15 ErrorRecord
         https://msdn.microsoft.com/en-us/library/dd340106.aspx
         """
-        super(ErrorRecord, self).__init__()
+        super().__init__()
         self._types = ["System.Management.Automation.ErrorRecord", "System.Object"]
         self._extended_properties = (
             ("exception", ObjectMeta(name="Exception", optional=True)),
@@ -815,11 +821,13 @@ class ErrorRecord(ComplexObject):
                     dict_key_meta=ObjectMeta("S"),
                     dict_types=[
                         "System.Management.Automation.PSBoundParametersDictionary",
-                        "System.Collections.Generic.Dictionary`2[[System.String, "
-                        "mscorlib, Version=4.0.0.0, Culture=neutral, "
-                        "PublicKeyToken=b77a5c561934e089],"
-                        "[System.Object, mscorlib, Version=4.0.0.0, "
-                        "Culture=neutral, PublicKeyToken=b77a5c561934e089]]",
+                        (
+                            "System.Collections.Generic.Dictionary`2[[System.String, "
+                            "mscorlib, Version=4.0.0.0, Culture=neutral, "
+                            "PublicKeyToken=b77a5c561934e089],"
+                            "[System.Object, mscorlib, Version=4.0.0.0, "
+                            "Culture=neutral, PublicKeyToken=b77a5c561934e089]]"
+                        ),
                         "System.Object",
                     ],
                 ),
@@ -830,9 +838,11 @@ class ErrorRecord(ComplexObject):
                     name="InvocationInfo_UnboundArguments",
                     optional=True,
                     list_types=[
-                        "System.Collections.Generic.List`1[["
-                        "System.Object, mscorlib, Version=4.0.0.0, "
-                        "Culture=neutral, PublicKeyToken=b77a5c561934e089]]",
+                        (
+                            "System.Collections.Generic.List`1[["
+                            "System.Object, mscorlib, Version=4.0.0.0, "
+                            "Culture=neutral, PublicKeyToken=b77a5c561934e089]]"
+                        ),
                         "System.Object",
                     ],
                 ),
@@ -888,9 +898,11 @@ class ErrorRecord(ComplexObject):
                     optional=True,
                     list_value_meta=ObjectMeta("I32"),
                     list_types=[
-                        "System.Collections.ObjectModel.ReadOnlyCollection`1[["
-                        "System.Int32, mscorlib, Version=4.0.0.0, "
-                        "Culture=neutral, PublicKeyToken=b77a5c561934e089]]",
+                        (
+                            "System.Collections.ObjectModel.ReadOnlyCollection`1[["
+                            "System.Int32, mscorlib, Version=4.0.0.0, "
+                            "Culture=neutral, PublicKeyToken=b77a5c561934e089]]"
+                        ),
                         "System.Object",
                     ],
                 ),
@@ -931,12 +943,12 @@ class ErrorRecord(ComplexObject):
 
 
 class InformationalRecord(ComplexObject):
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: t.Any) -> None:
         """
         [MS-PSRP] 2.2.3.16 InformationalRecord (Debug/Warning/Verbose)
         https://msdn.microsoft.com/en-us/library/dd305072.aspx
         """
-        super(InformationalRecord, self).__init__()
+        super().__init__()
         self._types = ["System.Management.Automation.InformationRecord", "System.Object"]
         self._extended_properties = (
             ("message", ObjectMeta("S", name="InformationalRecord_Message")),
@@ -950,11 +962,13 @@ class InformationalRecord(ComplexObject):
                     dict_key_meta=ObjectMeta("S"),
                     dict_types=[
                         "System.Management.Automation.PSBoundParametersDictionary",
-                        "System.Collections.Generic.Dictionary`2[[System.String, "
-                        "mscorlib, Version=4.0.0.0, Culture=neutral, "
-                        "PublicKeyToken=b77a5c561934e089],"
-                        "[System.Object, mscorlib, Version=4.0.0.0, "
-                        "Culture=neutral, PublicKeyToken=b77a5c561934e089]]",
+                        (
+                            "System.Collections.Generic.Dictionary`2[[System.String, "
+                            "mscorlib, Version=4.0.0.0, Culture=neutral, "
+                            "PublicKeyToken=b77a5c561934e089],"
+                            "[System.Object, mscorlib, Version=4.0.0.0, "
+                            "Culture=neutral, PublicKeyToken=b77a5c561934e089]]"
+                        ),
                         "System.Object",
                     ],
                 ),
@@ -965,9 +979,11 @@ class InformationalRecord(ComplexObject):
                     name="InvocationInfo_UnboundArguments",
                     optional=True,
                     list_types=[
-                        "System.Collections.Generic.List`1[["
-                        "System.Object, mscorlib, Version=4.0.0.0, "
-                        "Culture=neutral, PublicKeyToken=b77a5c561934e089]]",
+                        (
+                            "System.Collections.Generic.List`1[["
+                            "System.Object, mscorlib, Version=4.0.0.0, "
+                            "Culture=neutral, PublicKeyToken=b77a5c561934e089]]"
+                        ),
                         "System.Object",
                     ],
                 ),
@@ -1023,9 +1039,11 @@ class InformationalRecord(ComplexObject):
                     optional=True,
                     list_value_meta=ObjectMeta("I32"),
                     list_types=[
-                        "System.Collections.ObjectModel.ReadOnlyCollection`1[["
-                        "System.Int32, mscorlib, Version=4.0.0.0, "
-                        "Culture=neutral, PublicKeyToken=b77a5c561934e089]]",
+                        (
+                            "System.Collections.ObjectModel.ReadOnlyCollection`1[["
+                            "System.Int32, mscorlib, Version=4.0.0.0, "
+                            "Culture=neutral, PublicKeyToken=b77a5c561934e089]]"
+                        ),
                         "System.Object",
                     ],
                 ),
@@ -1055,7 +1073,7 @@ class InformationalRecord(ComplexObject):
 
 
 class HostMethodIdentifier(Enum):
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: t.Any) -> None:
         """
         [MS-PSRP] 2.2.3.17 Host Method Identifier
         https://msdn.microsoft.com/en-us/library/dd306624.aspx
@@ -1122,9 +1140,7 @@ class HostMethodIdentifier(Enum):
             55: "GetRunspce",
             56: "PromptForChoiceMultipleSelection",
         }
-        super(HostMethodIdentifier, self).__init__(
-            "System.Management.Automation.Remoting.RemoteHostMethodId", string_map, **kwargs
-        )
+        super().__init__("System.Management.Automation.Remoting.RemoteHostMethodId", string_map, **kwargs)
 
 
 class CommandType(Enum):
@@ -1139,16 +1155,16 @@ class CommandType(Enum):
     CONFIGURATION = 0x0100
     ALL = 0x01FF
 
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: t.Any) -> None:
         """
         [MS-PSRP] 2.2.3.19 CommandType
         https://msdn.microsoft.com/en-us/library/ee175965.aspx
 
         :param value: The initial flag value for CommandType
         """
-        super(CommandType, self).__init__("System.Management.Automation.CommandTypes", {}, **kwargs)
+        super().__init__("System.Management.Automation.CommandTypes", {}, **kwargs)
 
-    @property  # type: ignore[override]
+    @property
     def _to_string(self) -> str:
         if self.value == 0x01FF:
             return "All"
@@ -1171,12 +1187,12 @@ class CommandType(Enum):
         return ", ".join(values)
 
     @_to_string.setter
-    def _to_string(self, value):
+    def _to_string(self, value: str) -> None:
         pass
 
 
 class CommandMetadataCount(ComplexObject):
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: t.Any) -> None:
         """
         [MS-PSRP] 2.2.3.21 CommandMetadataCount
         https://msdn.microsoft.com/en-us/library/ee175881.aspx
@@ -1184,7 +1200,7 @@ class CommandMetadataCount(ComplexObject):
         :param count: The number of CommandMetadata messages in the pipeline
             output
         """
-        super(CommandMetadataCount, self).__init__()
+        super().__init__()
         self.types = [
             "Selected.Microsoft.PowerShell.Commands.GenericMeasureInfo",
             "System.Management.Automation.PSCustomObject",
@@ -1195,7 +1211,7 @@ class CommandMetadataCount(ComplexObject):
 
 
 class CommandMetadata(ComplexObject):
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: t.Any) -> None:
         """
         [MS-PSRP] 2.2.3.22 CommandMetadata
         https://msdn.microsoft.com/en-us/library/ee175993.aspx
@@ -1209,7 +1225,7 @@ class CommandMetadata(ComplexObject):
         :param parameters: Metadata of parameters that the command can accept
             as Command Parameters
         """
-        super(CommandMetadata, self).__init__()
+        super().__init__()
         self.types = ["System.Management.Automation.PSCustomObject", "System.Object"]
         self._extended_properties = (
             ("name", ObjectMeta("S", name="Name")),
@@ -1222,10 +1238,12 @@ class CommandMetadata(ComplexObject):
                     name="OutputType",
                     list_value_meta=ObjectMeta("S"),
                     list_types=[
-                        "System.Collections.ObjectModel.ReadOnlyCollection`1[["
-                        "System.Management.Automation.PSTypeName, "
-                        "System.Management.Automation, Version=3.0.0.0, "
-                        "Culture=neutral, PublicKeyToken=31bf3856ad364e35]]",
+                        (
+                            "System.Collections.ObjectModel.ReadOnlyCollection`1[["
+                            "System.Management.Automation.PSTypeName, "
+                            "System.Management.Automation, Version=3.0.0.0, "
+                            "Culture=neutral, PublicKeyToken=31bf3856ad364e35]]"
+                        ),
                     ],
                 ),
             ),
@@ -1247,7 +1265,7 @@ class CommandMetadata(ComplexObject):
 
 
 class ParameterMetadata(ComplexObject):
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: t.Any) -> None:
         """
         [MS-PSRP] 2.2.3.23 ParameterMetadata
         https://msdn.microsoft.com/en-us/library/ee175918.aspx
@@ -1259,7 +1277,7 @@ class ParameterMetadata(ComplexObject):
         :param dynamic: True if param is included as a consequence of the data
             specified in the ArgumentList property
         """
-        super(ParameterMetadata, self).__init__()
+        super().__init__()
         self.types = ["System.Management.Automation.ParameterMetadata", "System.Object"]
         self._adapted_properties = (
             ("name", ObjectMeta("S", name="Name")),
@@ -1270,9 +1288,11 @@ class ParameterMetadata(ComplexObject):
                     name="Aliases",
                     list_value_meta=ObjectMeta("S"),
                     list_types=[
-                        "System.Collections.ObjectModel.Collection`1"
-                        "[[System.String, mscorlib, Version=4.0.0.0, "
-                        "Culture=neutral, PublicKeyToken=b77a5c561934e089]]",
+                        (
+                            "System.Collections.ObjectModel.Collection`1"
+                            "[[System.String, mscorlib, Version=4.0.0.0, "
+                            "Culture=neutral, PublicKeyToken=b77a5c561934e089]]"
+                        ),
                         "System.Object",
                     ],
                 ),
@@ -1288,7 +1308,7 @@ class ParameterMetadata(ComplexObject):
 
 
 class PSCredential(ComplexObject):
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: t.Any) -> None:
         """
         [MS-PSRP] 2.2.3.25 PSCredential
         https://msdn.microsoft.com/en-us/library/ee442231.aspx
@@ -1301,7 +1321,7 @@ class PSCredential(ComplexObject):
         :param password: The password for the user, this should be a unicode
             string in order to make sure the encoding is correct
         """
-        super(PSCredential, self).__init__()
+        super().__init__()
         self._types = ["System.Management.Automation.PSCredential", "System.Object"]
         self._adapted_properties = (
             ("username", ObjectMeta("S", name="UserName")),
@@ -1314,7 +1334,7 @@ class PSCredential(ComplexObject):
 
 
 class KeyInfo(ComplexObject):
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: t.Any) -> None:
         """
         [MS-PSRP] 2.2.3.26 KeyInfo
         https://msdn.microsoft.com/en-us/library/ee441795.aspx
@@ -1328,7 +1348,7 @@ class KeyInfo(ComplexObject):
         :param state: The ControlKeyState int value
         :param key_down: Whether the key is pressed or released
         """
-        super(KeyInfo, self).__init__()
+        super().__init__()
         self._extended_properties = (
             ("code", ObjectMeta("I32", name="virtualKeyCode", optional=True)),
             ("character", ObjectMeta("C", name="character")),
@@ -1342,7 +1362,7 @@ class KeyInfo(ComplexObject):
 
 
 class KeyInfoDotNet(ComplexObject):
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: t.Any) -> None:
         """
         System.Management.Automation.Host.KeyInfo
         https://docs.microsoft.com/en-us/dotnet/api/system.management.automation.host.keyinfo
@@ -1355,7 +1375,7 @@ class KeyInfoDotNet(ComplexObject):
         :param state: The ControlKeyState as a string value
         :param key_down: Whether the key is pressed or released
         """
-        super(KeyInfoDotNet, self).__init__()
+        super().__init__()
         self._types = ["System.Management.Automation.Host.KeyInfo", "System.ValueType", "System.Object"]
         self._adapted_properties = (
             ("code", ObjectMeta("I32", name="VirtualKeyCode")),
@@ -1369,7 +1389,7 @@ class KeyInfoDotNet(ComplexObject):
         self.key_down = kwargs.get("key_down")
 
 
-class ControlKeyState(object):
+class ControlKeyState:
     """
     [MS-PSRP] 2.2.3.27 ControlKeyStates
     https://msdn.microsoft.com/en-us/library/ee442685.aspx
@@ -1390,7 +1410,7 @@ class ControlKeyState(object):
 
 
 class BufferCell(ComplexObject):
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: t.Any) -> None:
         """
         [MS-PSRP] 2.2.3.28 BufferCell
         https://msdn.microsoft.com/en-us/library/ee443291.aspx
@@ -1402,7 +1422,7 @@ class BufferCell(ComplexObject):
         :param background_color: The Color of the background
         :param cell_type: The int value of BufferCellType
         """
-        super(BufferCell, self).__init__()
+        super().__init__()
         self._adapted_properties = (
             ("character", ObjectMeta("C", name="character")),
             ("foreground_color", ObjectMeta("Obj", name="foregroundColor", object=Color)),
@@ -1415,7 +1435,7 @@ class BufferCell(ComplexObject):
         self.cell_type = kwargs.get("cell_type")
 
 
-class BufferCellType(object):
+class BufferCellType:
     """
     [MS-PSRP] 2.2.3.29 BufferCellType
     https://msdn.microsoft.com/en-us/library/ee442184.aspx
@@ -1429,7 +1449,7 @@ class BufferCellType(object):
 
 
 class Array(ComplexObject):
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: t.Any) -> None:
         """
         [MS-PSRP] 2.2.6.1.4 Array
         https://msdn.microsoft.com/en-us/library/dd340684.aspx
@@ -1439,54 +1459,58 @@ class Array(ComplexObject):
         :param array: The array (list) that needs to be serialised. This can
             be a multidimensional array (lists in a list)
         """
-        super(Array, self).__init__()
+        super().__init__()
         self._extended_properties = (
             ("mae", ListMeta(name="mae")),
             ("mal", ListMeta(name="mal", list_value_meta=ObjectMeta("I32"))),
         )
-        self._array = None
-        self._mae = None
-        self._mal = None
+        self._array: t.Any = None
+        self._mae: list[t.Any] | None = None
+        self._mal: list[int] | None = None
         self._array = kwargs.get("array")
 
     @property
-    def array(self):
+    def array(self) -> t.Any:
         if self._array is None:
-            self._array = self._build_array(self._mae, self._mal)
+            # mae and mal are set by deserialization before the array is built
+            self._array = self._build_array(
+                t.cast("list[t.Any]", self._mae),
+                t.cast("list[int]", self._mal),
+            )
 
         return self._array
 
     @array.setter
-    def array(self, value):
+    def array(self, value: t.Any) -> None:
         self._array = value
 
     @property
-    def mae(self):
+    def mae(self) -> list[t.Any]:
         # elements of the array are flattened into a list and ordered by first
         # listing the deepest elements
         mae = self._get_list_entries(self._array)
         return mae
 
     @mae.setter
-    def mae(self, value):
+    def mae(self, value: list[t.Any]) -> None:
         self._mae = value
 
     @property
-    def mal(self):
+    def mal(self) -> list[int]:
         mal = self._get_list_count(self.array)
         return mal
 
     @mal.setter
-    def mal(self, value):
+    def mal(self, value: list[int]) -> None:
         self._mal = value
 
-    def _build_array(self, mae, mal):
-        values = []
+    def _build_array(self, mae: list[t.Any], mal: list[int]) -> list[t.Any]:
+        values: list[t.Any] = []
 
         length = mal.pop(-1)
         while True:
-            entry = []
-            for i in range(0, length):
+            entry: list[t.Any] = []
+            for _ in range(0, length):
                 entry.append(mae.pop(0))
             values.append(entry)
             if len(mae) == 0:
@@ -1499,8 +1523,8 @@ class Array(ComplexObject):
 
         return values
 
-    def _get_list_entries(self, list_value):
-        values = []
+    def _get_list_entries(self, list_value: t.Any) -> list[t.Any]:
+        values: list[t.Any] = []
         for value in list_value:
             if isinstance(value, list):
                 values.extend(self._get_list_entries(value))
@@ -1509,14 +1533,15 @@ class Array(ComplexObject):
 
         return values
 
-    def _get_list_count(self, list_value):
-        count = []
+    def _get_list_count(self, list_value: t.Any) -> list[int]:
+        count: list[int] = []
 
-        current_entry = list_value
+        current_entry: t.Any = list_value
         while True:
             if isinstance(current_entry, list):
-                count.append(len(current_entry))
-                current_entry = current_entry[0]
+                entries = t.cast("list[t.Any]", current_entry)
+                count.append(len(entries))
+                current_entry = entries[0]
             else:
                 break
 
@@ -1527,7 +1552,7 @@ class CommandOrigin(Enum):
     RUNSPACE = 0
     INTERNAL = 1
 
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: t.Any) -> None:
         """
         [MS-PSRP] 2.2.2.30 CommandOrigin
         https://msdn.microsoft.com/en-us/library/ee441964.aspx
@@ -1538,7 +1563,7 @@ class CommandOrigin(Enum):
             0: "Runspace",
             1: "Internal",
         }
-        super(CommandOrigin, self).__init__("System.Management.Automation.CommandOrigin", string_map, **kwargs)
+        super().__init__("System.Management.Automation.CommandOrigin", string_map, **kwargs)
 
 
 class PipelineResultTypes(Enum):
@@ -1561,7 +1586,7 @@ class PipelineResultTypes(Enum):
     def __init__(
         self,
         protocol_version_2: bool = False,
-        **kwargs: typing.Any,
+        **kwargs: t.Any,
     ) -> None:
         """
         [MS-PSRP] 2.2.3.31 PipelineResultTypes
@@ -1593,14 +1618,12 @@ class PipelineResultTypes(Enum):
                 7: "All",
                 8: "Null",
             }
-        super(PipelineResultTypes, self).__init__(
-            "System.Management.Automation.Runspaces.PipelineResultTypes", string_map, **kwargs
-        )
+        super().__init__("System.Management.Automation.Runspaces.PipelineResultTypes", string_map, **kwargs)
 
 
 class CultureInfo(ComplexObject):
-    def __init__(self, **kwargs):
-        super(CultureInfo, self).__init__()
+    def __init__(self, **kwargs: t.Any) -> None:
+        super().__init__()
 
         self._adapted_properties = (
             ("lcid", ObjectMeta("I32", name="LCID")),
@@ -1624,7 +1647,7 @@ class ProgressRecordType(Enum):
     PROCESSING = 0
     COMPLETED = 1
 
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: t.Any) -> None:
         """
         System.Management.Automation.ProgressRecordType Enum
         This isn't in MS-PSRP but is used in the InformationRecord message and
@@ -1636,16 +1659,14 @@ class ProgressRecordType(Enum):
             0: "Processing",
             1: "Completed",
         }
-        super(ProgressRecordType, self).__init__(
-            "System.Management.Automation.ProgressRecordType", string_map, **kwargs
-        )
+        super().__init__("System.Management.Automation.ProgressRecordType", string_map, **kwargs)
 
 
 class SessionStateEntryVisibility(Enum):
     PUBLIC = 0
     PRIVATE = 1
 
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: t.Any) -> None:
         """
         System.Management.Automation.SessionStateEntryVisibility Enum
         This isn't in MS-PSRP but is used in the InformationalRecord object so
@@ -1654,6 +1675,4 @@ class SessionStateEntryVisibility(Enum):
         :param value: The initial SessionStateEntryVisibility value to set
         """
         string_map = {0: "Public", 1: "Private"}
-        super(SessionStateEntryVisibility, self).__init__(
-            "System.Management.Automation.SessionStateEntryVisibility", string_map, **kwargs
-        )
+        super().__init__("System.Management.Automation.SessionStateEntryVisibility", string_map, **kwargs)

@@ -1,19 +1,26 @@
 # Copyright: (c) 2018, Jordan Borean (@jborean93) <jborean93@gmail.com>
 # MIT License (see LICENSE or https://opensource.org/licenses/MIT)
 
+from __future__ import annotations
+
 import base64
+import collections.abc as c
 import logging
 import re
-import typing
+import typing as t
 import warnings
 
+import requests
 import spnego
 import spnego.channel_bindings
 from cryptography import x509
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes
 from requests.auth import AuthBase
-from requests.packages.urllib3.response import HTTPResponse
+
+# requests.packages.urllib3 is just an alias of the urllib3 module that
+# requests depends on. Import it directly so it can be resolved statically.
+from urllib3.response import HTTPResponse
 
 from pypsrp._utils import get_hostname, to_bytes
 from pypsrp.exceptions import AuthenticationError
@@ -32,13 +39,13 @@ class UnknownSignatureAlgorithmOID(Warning):
 class HTTPNegotiateAuth(AuthBase):
     def __init__(
         self,
-        username: typing.Optional[str] = None,
-        password: typing.Optional[str] = None,
+        username: str | None = None,
+        password: str | None = None,
         auth_provider: str = "negotiate",
         send_cbt: bool = True,
         service: str = "host",
         delegate: bool = False,
-        hostname_override: typing.Optional[str] = None,
+        hostname_override: str | None = None,
         wrap_required: bool = False,
     ) -> None:
         """
@@ -77,17 +84,17 @@ class HTTPNegotiateAuth(AuthBase):
         self.delegate = delegate
         self.hostname_override = hostname_override
         self.wrap_required = wrap_required
-        self.contexts: typing.Dict[str, typing.Any] = {}
+        self.contexts: dict[str, t.Any] = {}
 
         self._regex = re.compile(r"(Kerberos|Negotiate|NTLM)\s*([^,]*),?", re.I)
 
-    def __call__(self, request):
+    def __call__(self, request: requests.PreparedRequest) -> requests.PreparedRequest:
         request.headers["Connection"] = "Keep-Alive"
         request.register_hook("response", self.response_hook)
 
         return request
 
-    def response_hook(self, response, **kwargs):
+    def response_hook(self, response: requests.Response, **kwargs: t.Any) -> requests.Response:
         if response.status_code == 401:
             matched_provider = self._check_auth_supported(response, ["Negotiate", "Kerberos", "NTLM"])
             kwargs["_pypsrp_auth_provider"] = matched_provider
@@ -96,8 +103,8 @@ class HTTPNegotiateAuth(AuthBase):
 
         return response
 
-    def handle_401(self, response, **kwargs):
-        response_auth_header = kwargs.pop("_pypsrp_auth_provider")
+    def handle_401(self, response: requests.Response, **kwargs: t.Any) -> requests.Response:
+        response_auth_header: str = kwargs.pop("_pypsrp_auth_provider")
         response_auth_header_l = response_auth_header.lower()
         auth_provider = self.auth_provider
 
@@ -107,11 +114,15 @@ class HTTPNegotiateAuth(AuthBase):
 
             elif response_auth_header_l != "negotiate":
                 raise ValueError(
-                    "Server responded with the auth protocol '%s' which is incompatible with the "
-                    "specified auth_provider '%s'" % (response_auth_header, auth_provider)
+                    (
+                        "Server responded with the auth protocol '%s' which is incompatible with the specified "
+                        + "auth_provider '%s'"
+                    )
+                    % (response_auth_header, auth_provider)
                 )
 
-        host = get_hostname(response.url)
+        # requests refuses to send a request to a URL without a host.
+        host = t.cast(str, get_hostname(response.url))
         auth_hostname = self.hostname_override or host
 
         cbt = None
@@ -124,7 +135,7 @@ class HTTPNegotiateAuth(AuthBase):
         if self.delegate:
             context_req |= spnego.ContextReq.delegate
 
-        spnego_options = spnego.NegotiateOptions.wrapping_winrm if self.wrap_required else 0
+        spnego_options = spnego.NegotiateOptions.wrapping_winrm if self.wrap_required else spnego.NegotiateOptions.none
         context = spnego.client(
             self.username,
             self.password,
@@ -147,7 +158,8 @@ class HTTPNegotiateAuth(AuthBase):
             # create a request with the Negotiate token present
             request = response.request.copy()
             log.debug("Sending http request with new auth token")
-            self._set_auth_token(request, out_token, response_auth_header)
+            # An incomplete context always produces a token to send.
+            self._set_auth_token(request, t.cast(bytes, out_token), response_auth_header)
 
             # send the request with the auth token and get the response
             response = response.connection.send(request, **kwargs)
@@ -169,25 +181,25 @@ class HTTPNegotiateAuth(AuthBase):
         return response
 
     @staticmethod
-    def _check_auth_supported(response, auth_providers):
+    def _check_auth_supported(response: requests.Response, auth_providers: c.Sequence[str]) -> str:
         auth_supported = response.headers.get("www-authenticate", "")
         matched_providers = [p for p in auth_providers if p.upper() in auth_supported.upper()]
         if not matched_providers:
             raise AuthenticationError(
-                "The server did not response with one of the following authentication methods "
-                "%s - actual: '%s'" % (", ".join(auth_providers), auth_supported)
+                "The server did not response with one of the following authentication methods %s - actual: '%s'"
+                % (", ".join(auth_providers), auth_supported)
             )
 
         return matched_providers[0]
 
     @staticmethod
-    def _set_auth_token(request, token, auth_provider):
+    def _set_auth_token(request: requests.PreparedRequest, token: bytes, auth_provider: str) -> None:
         encoded_token = base64.b64encode(token)
         auth_header = to_bytes("%s " % auth_provider) + encoded_token
-        request.headers["Authorization"] = auth_header
+        request.headers["Authorization"] = auth_header  # pyright: ignore[reportArgumentType]  # requests accepts bytes
 
     @staticmethod
-    def _get_auth_token(response, pattern):
+    def _get_auth_token(response: requests.Response, pattern: re.Pattern[str]) -> bytes | None:
         auth_header = response.headers.get("www-authenticate", "")
         token_match = pattern.search(auth_header)
 
@@ -198,7 +210,7 @@ class HTTPNegotiateAuth(AuthBase):
         return base64.b64decode(token)
 
     @staticmethod
-    def _get_cbt_data(response):
+    def _get_cbt_data(response: requests.Response) -> bytes | None:
         """
         Tries to get the channel binding token as specified in RFC 5929 to pass
         along to the authentication provider. This is usually the SHA256
@@ -214,12 +226,13 @@ class HTTPNegotiateAuth(AuthBase):
         :return: A byte string containing the CBT prefix and cert hash to pass
             onto the auth context
         """
-        app_data = None
+        app_data: bytes | None = None
         raw_response = response.raw
 
         if isinstance(raw_response, HTTPResponse):
             try:
-                socket = raw_response._fp.fp.raw._sock
+                # Relies on private internals of urllib3/http.client.
+                socket: t.Any = t.cast(t.Any, raw_response)._fp.fp.raw._sock
             except AttributeError as err:
                 warning = "Failed to get raw socket for CBT from urllib3 resp: %s" % str(err)
                 warnings.warn(warning, NoCertificateRetrievedWarning)
@@ -234,15 +247,15 @@ class HTTPNegotiateAuth(AuthBase):
                     app_data = b"tls-server-end-point:" + cert_hash
         else:
             warning = (
-                "Requests is running with a non urllib3 backend, cannot retrieve server cert for CBT. Raw "
-                "type: %s" % type(response).__name__
+                "Requests is running with a non urllib3 backend, cannot retrieve server cert for CBT. Raw type: %s"
+                % type(response).__name__
             )
             warnings.warn(warning, NoCertificateRetrievedWarning)
 
         return app_data
 
     @staticmethod
-    def _get_certificate_hash(certificate_der):
+    def _get_certificate_hash(certificate_der: bytes) -> bytes:
         """
         Get's the server's certificate hash for the tls-server-end-point
         channel binding.
