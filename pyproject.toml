@@ -42,7 +42,7 @@ kerberos = [
     "pyspnego[kerberos]",
 ]
 dev = [
-    "black == 25.11.0",
+    "black == 26.10.1",
     "build",
     "isort == 6.1.0",
     "mypy == 1.19.0",
