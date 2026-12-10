@@ -281,3 +281,32 @@ class TestWinRMEncryption:
             == "The encrypted length from the server does not match the "
             + "expected length, decryption failed, actual: 5 != expected: 9"
         )
+
+    @pytest.mark.parametrize(
+        "protocol, size",
+        [
+            (WinRMEncryption.SPNEGO, 0),
+            (WinRMEncryption.SPNEGO, 512000),
+            (WinRMEncryption.KERBEROS, 512000),
+            (WinRMEncryption.CREDSSP, 1),
+            (WinRMEncryption.CREDSSP, 16384),
+            (WinRMEncryption.CREDSSP, 16385),
+            (WinRMEncryption.CREDSSP, 153600),
+            (WinRMEncryption.CREDSSP, 512000),
+        ],
+    )
+    def test_max_overhead_covers_wrap(self, protocol: str, size: int) -> None:
+        encryption = WinRMEncryption(MockAuth(padding=True), protocol)
+        _, actual = encryption.wrap_message(b"a" * size)
+
+        max_overhead = WinRMEncryption.max_overhead(protocol, size)
+        assert len(actual) - size <= max_overhead
+
+    def test_max_overhead_credssp_per_chunk(self) -> None:
+        single = WinRMEncryption.max_overhead(WinRMEncryption.CREDSSP, 16384)
+        multiple = WinRMEncryption.max_overhead(WinRMEncryption.CREDSSP, 16384 * 32)
+        spnego = WinRMEncryption.max_overhead(WinRMEncryption.SPNEGO, 16384 * 32)
+
+        # Each 16KiB chunk is wrapped separately with CredSSP
+        assert multiple > single * 20
+        assert spnego < single * 2

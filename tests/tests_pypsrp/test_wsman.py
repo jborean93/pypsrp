@@ -105,6 +105,23 @@ class TestWSMan:
         assert actual.max_payload_size < actual.max_envelope_size
         assert actual.operation_timeout == 30
 
+    @pytest.mark.parametrize("max_envelope_size", [153600, 512000])
+    def test_payload_size_with_encryption(self, max_envelope_size: int) -> None:
+        tls = WSMan("", max_envelope_size, ssl=True, auth="ntlm")
+        ntlm = WSMan("", max_envelope_size, ssl=False, auth="ntlm")
+        credssp = WSMan("", max_envelope_size, ssl=False, auth="credssp")
+        credssp_tls = WSMan("", max_envelope_size, ssl=True, auth="credssp")
+
+        assert credssp.max_payload_size < ntlm.max_payload_size < tls.max_payload_size
+        assert credssp_tls.max_payload_size == tls.max_payload_size
+
+        # The base64 encoded payload plus the encryption overhead must fit in
+        # the envelope size.
+        for wsman, protocol in [(ntlm, WinRMEncryption.KERBEROS), (credssp, WinRMEncryption.CREDSSP)]:
+            b64_size = -(-wsman.max_payload_size // 3) * 4
+            overhead = WinRMEncryption.max_overhead(protocol, max_envelope_size)
+            assert b64_size + overhead < max_envelope_size
+
     def test_invoke_command(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def mockuuid() -> uuid.UUID:
             return uuid.UUID("00000000-0000-0000-0000-000000000000")

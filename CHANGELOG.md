@@ -5,6 +5,9 @@
 * Improved performance of PSRP fragment parsing and reassembly, large messages such as `Client.fetch` output were reassembled in quadratic time
 * Improved performance of CLIXML deserialization by only serializing an element back to XML when needed
 * Improved performance of deserializing strings without any `_xHHHH_` escape sequences
+* Fix `HTTP 413` errors when sending large messages, like `Client.copy`, with CredSSP message encryption over HTTP
+  * The payload size now accounts for the message encryption overhead, which CredSSP adds to each 16KiB chunk
+  * The PSRP fragment size no longer loses its header allowance when the envelope size is raised to 500KiB
 
 ## 0.9.1 - 2026-03-16
 
