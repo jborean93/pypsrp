@@ -311,6 +311,27 @@ class TestClient:
             if os.path.exists(path):
                 os.remove(path)
 
+    @pytest.mark.parametrize(
+        "wsman_conn",
+        # file was created with
+        # Set-Content -Path C:\temp\empty.txt -Value $null -NoNewline
+        [[False, "test_client_fetch_file_empty"]],
+        indirect=True,
+    )
+    def test_client_fetch_file_empty(self, wsman_conn: WSMan) -> None:
+        client = self._get_client(wsman_conn)
+
+        temp_file, path = tempfile.mkstemp()
+        os.close(temp_file)
+        os.remove(path)
+        try:
+            client.fetch("C:\\temp\\empty.txt", path)
+            with open(path, "rb") as temp_file:
+                assert temp_file.read() == b""
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
     @pytest.mark.parametrize("wsman_conn", [[True, "test_client_fetch_file_fail_dir"]], indirect=True)
     def test_client_fetch_file_fail_dir(self, wsman_conn: WSMan) -> None:
         client = self._get_client(wsman_conn)

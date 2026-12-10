@@ -57,6 +57,10 @@ log = logging.getLogger(__name__)
 
 SUPPORTED_AUTHS = ["basic", "certificate", "credssp", "kerberos", "negotiate", "ntlm"]
 
+# The multipart boundary parameter, either double quoted, single quoted or
+# unquoted.
+_BOUNDARY_PATTERN = re.compile(r"""boundary=(?:"([^"]*)"|'([^']*)'|([^;\s]+))""")
+
 AUTH_KWARGS: dict[str, list[str]] = {
     "certificate": ["certificate_key_pem", "certificate_pem", "certificate_key_password"],
     "credssp": ["credssp_auth_mechanism", "credssp_disable_tlsv1_2", "credssp_minimum_version"],
@@ -161,8 +165,10 @@ class WSMan:
 
         :param server: The hostname or IP address of the host to connect to
         :param max_envelope_size: The maximum size of the envelope that can be
-            sent to the server. Use update_max_envelope_size() to query the
-            server for the true value
+            sent to the server. Use update_max_payload_size() to query the
+            server for the true value. If this is still the default 153600
+            (150 KiB) it is raised to 512000 (500 KiB) when a RunspacePool
+            connects to a host with PowerShell 3.0 or newer.
         :param max_envelope_size: The maximum size of a WSMan envelope that
             can be sent to the server
         :param operation_timeout: Indicates that the client expects a response
@@ -220,7 +226,7 @@ class WSMan:
             negotiate_hostname_override: Override the hostname used when
                 building the server SPN
             negotiate_service: Override the service used when building the
-                server SPN, default='WSMAN'
+                server SPN, default='host'
         """
         log.debug(
             "Initialising WSMan class with maximum envelope size of %d and operation timeout of %s"
@@ -265,7 +271,7 @@ class WSMan:
         # 150KiB to ensure we are compatible with older hosts. This can be
         # manually adjusted with the max_envelope_size param which is the
         # MaxEnvelopeSizekb value * 1024. Otherwise the
-        # update_max_envelope_size() function can be called and it will gather
+        # update_max_payload_size() function can be called and it will gather
         # this information for you.
         self.max_payload_size = self._calc_envelope_size(max_envelope_size)
 
@@ -448,20 +454,24 @@ class WSMan:
     ) -> None:
         """
         Updates the MaxEnvelopeSize set on the current WSMan object for all
-        future requests.
+        future requests, and the max_payload_size derived from it.
 
-        :param max_payload_size: The max size specified in bytes, if not set
-            then the max size if retrieved dynamically from the server
+        :param max_payload_size: Despite the name this is the max envelope size
+            in bytes, the server's MaxEnvelopeSizekb * 1024. If not set then
+            the size is retrieved dynamically from the server
         """
-        if max_payload_size is None:
+        max_envelope_size = max_payload_size
+        if max_envelope_size is None:
             config = self.get_server_config()
             max_size_kb_et = config.find("cfg:Config/cfg:MaxEnvelopeSizekb", namespaces=NAMESPACES)
             max_size_kb = max_size_kb_et.text if max_size_kb_et is not None else ""
-            max_payload_size = int(max_size_kb or "0") * 1024
+            max_envelope_size = int(max_size_kb or "0") * 1024
 
-        max_envelope_size = self._calc_envelope_size(max_payload_size)
-        self.max_envelope_size = max_payload_size
-        self.max_payload_size = max_envelope_size
+        # The size is calculated before max_envelope_size is updated, the
+        # header used for it includes the current value.
+        max_payload_size = self._calc_envelope_size(max_envelope_size)
+        self.max_envelope_size = max_envelope_size
+        self.max_payload_size = max_payload_size
 
     def invoke(
         self,
@@ -857,6 +867,15 @@ class _TransportHTTP:
         if self.session:
             self.session.close()
 
+        # A new session means a new auth context, so the encryption state
+        # from the old one can't be reused.
+        self.session = None
+        self.encryption = None
+
+    def _get_backoff(self, attempt: int) -> float:
+        # attempt is 1 for the first retry, this sleeps X, 2*X, 4*X, ...
+        return self.reconnection_backoff * (2 ** (attempt - 1))
+
     def send(
         self,
         message: bytes,
@@ -870,6 +889,7 @@ class _TransportHTTP:
             self.session = self._build_session()
 
         attempt = 0
+        reauthenticated = False
         while True:
             # need to send an initial blank message to setup the security
             # context required for encryption
@@ -885,7 +905,7 @@ class _TransportHTTP:
                         raise
 
                     attempt += 1
-                    time.sleep(self.reconnection_backoff * (2**attempt))
+                    time.sleep(self._get_backoff(attempt))
                     continue
 
                 # wrap_required is only set for auth providers that use one of these auth types.
@@ -925,6 +945,7 @@ class _TransportHTTP:
 
             request = requests.Request("POST", self.endpoint, data=payload, headers=headers)
             prep_request = self.session.prepare_request(request)
+            sent_encryption = self.encryption
             try:
                 return self._send_request(
                     prep_request,
@@ -940,7 +961,33 @@ class _TransportHTTP:
                 self.encryption = None
 
                 attempt += 1
-                time.sleep(self.reconnection_backoff * (2**attempt - 1))
+                time.sleep(self._get_backoff(attempt))
+            except Exception:
+                # If the keep-alive connection was closed, the request goes out
+                # on a new connection which the auth handler authenticates
+                # with a new context. The body was still encrypted with the old
+                # one so the server rejects it. The server has then seen data
+                # it couldn't decrypt so the new context can't be used either,
+                # start again on a new connection and resend the message.
+                if (
+                    sent_encryption is None
+                    or reauthenticated
+                    or self._get_auth_context(hostname) is sent_encryption.context
+                ):
+                    raise
+
+                log.warning(
+                    "Connection was re-authenticated while sending an encrypted message, resending on a new connection"
+                )
+                reauthenticated = True
+                self.close()
+                self.session = self._build_session()
+
+    def _get_auth_context(self, hostname: str) -> t.Any:
+        # The auth handlers that support message encryption store the
+        # context for each host in contexts.
+        contexts: dict[str, t.Any] = getattr(t.cast(requests.Session, self.session).auth, "contexts", {})
+        return contexts.get(hostname)
 
     def _send_request(
         self,
@@ -958,10 +1005,8 @@ class _TransportHTTP:
         if content_type.startswith("multipart/encrypted;") or content_type.startswith("multipart/x-multi-encrypted;"):
             # The server always includes the boundary for an encrypted payload
             # and the encryption context is set up when it is used.
-            boundary_match = t.cast(
-                re.Match[str], re.search('boundary=[|\\"](.*)[|\\"]', response.headers["content-type"])
-            )
-            boundary = boundary_match.group(1)
+            boundary_match = t.cast(re.Match[str], _BOUNDARY_PATTERN.search(content_type))
+            boundary = next(g for g in boundary_match.groups() if g is not None)
             encryption = t.cast(WinRMEncryption, self.encryption)
             response_content = encryption.unwrap_message(response.content, boundary)
             encrypted = True

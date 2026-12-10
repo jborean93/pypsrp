@@ -780,9 +780,7 @@ class TaggedValue:
 _PACK_FUNCTIONS: dict[str, _PackFunction] = {
     # primitive types
     "S": lambda s, m, d: s._serialize_string(d),
-    # Pre-existing bug: this only accepts 1 argument so it raises TypeError if used, kept as is to avoid a
-    # behaviour change.
-    "ToString": lambda s, d: s._serialize_string(d),  # pyright: ignore[reportAssignmentType, reportArgumentType]
+    "ToString": lambda s, m, d: s._serialize_string(d),
     "C": lambda s, m, d: str(ord(d)),
     "B": lambda s, m, d: str(d).lower(),
     "DT": lambda s, m, d: None,

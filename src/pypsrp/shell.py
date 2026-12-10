@@ -103,7 +103,16 @@ class WinRS:
         value: BaseException | None,
         traceback: types.TracebackType | None,
     ) -> None:
-        self.close()
+        if value is None:
+            self.close()
+            return
+
+        # Don't let a failure in close replace the exception raised in the
+        # with block, which is usually the more useful error.
+        try:
+            self.close()
+        except Exception as e:
+            log.warning("Failed to close WinRS shell after error: %s", e)
 
     def close(self) -> None:
         """
@@ -265,7 +274,8 @@ class WinRS:
 
             stream_value = base64.b64decode(s.text.encode("utf-8"))
             stream_name = s.attrib["Name"]
-            buffer[stream_name] += stream_value
+            # The server can return a stream that wasn't requested.
+            buffer[stream_name] = buffer.get(stream_name, b"") + stream_value
 
         return command_state, rc, buffer
 

@@ -87,6 +87,12 @@ if t.TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+
+def _is_input_sequence(value: t.Any) -> bool:
+    # These are sequences but are sent as a single input object.
+    return isinstance(value, c.Sequence) and not isinstance(value, (str, bytes, bytearray, memoryview))
+
+
 PROTOCOL_VERSION = "2.3"
 PS_VERSION = "2.0"
 SERIALIZATION_VERSION = "1.1.0.1"
@@ -290,20 +296,34 @@ class RunspacePool:
         value: BaseException | None,
         traceback: types.TracebackType | None,
     ) -> None:
-        self.close()
+        if value is None:
+            self.close()
+            return
+
+        # Don't let a failure in close replace the exception raised in the
+        # with block, which is usually the more useful error.
+        try:
+            self.close()
+        except Exception as e:
+            log.warning("Failed to close Runspace Pool after error: %s", e)
 
     def close(self) -> None:
         """
         Closes the RunspacePool and cleans all the internal resources. This
         will close all the runspaces in the runspacepool and release all the
         operations waiting for a runspace. If the pool is already closed or
-        broken or closing, this will just return
+        broken or closing, this will just return. If closing the shell fails
+        the pool is set to BROKEN and the error is raised.
         """
         log.info("Closing Runspace Pool")
         if self.state in [RunspacePoolState.CLOSED, RunspacePoolState.CLOSING, RunspacePoolState.BROKEN]:
             return
 
-        self.shell.close()
+        try:
+            self.shell.close()
+        except Exception:
+            self.state = RunspacePoolState.BROKEN
+            raise
         self.state = RunspacePoolState.CLOSED
 
     def connect(self) -> None:
@@ -754,7 +774,7 @@ class RunspacePool:
             # the possible responses and so we will just ignore for now
             MessageType.SESSION_CAPABILITY: self._process_session_capability,
             MessageType.ENCRYPTED_SESSION_KEY: self._process_encrypted_session_key,
-            MessageType.PUBLIC_KEY_REQUEST: lambda m: self.exchange_keys,
+            MessageType.PUBLIC_KEY_REQUEST: lambda m: self.exchange_keys(),
             MessageType.RUNSPACEPOOL_INIT_DATA: self._process_runspacepool_init_data,
             MessageType.RUNSPACE_AVAILABILITY: self._process_runspacepool_availability,
             MessageType.RUNSPACEPOOL_STATE: self._process_runspacepool_state,
@@ -985,7 +1005,16 @@ class PowerShell:
         value: BaseException | None,
         traceback: types.TracebackType | None,
     ) -> None:
-        self.close()
+        if value is None:
+            self.close()
+            return
+
+        # Don't let a failure in close replace the exception raised in the
+        # with block, which is usually the more useful error.
+        try:
+            self.close()
+        except Exception as e:
+            log.warning("Failed to close PowerShell pipeline after error: %s", e)
 
     def add_argument(
         self,
@@ -1035,7 +1064,7 @@ class PowerShell:
         """
         command = Command(
             cmdlet,
-            protocol_version=self.runspace_pool.protocol_version or "",
+            protocol_version=self._get_protocol_version("add a cmdlet to a PowerShell pipeline"),
             is_script=False,
             use_local_scope=use_local_scope,
         )
@@ -1094,7 +1123,7 @@ class PowerShell:
         """
         command = Command(
             script,
-            protocol_version=self.runspace_pool.protocol_version or "",
+            protocol_version=self._get_protocol_version("add a script to a PowerShell pipeline"),
             is_script=True,
             use_local_scope=use_local_scope,
         )
@@ -1215,8 +1244,13 @@ class PowerShell:
         Invoke the command asynchronously, use end_invoke to get the output
         collection of return objects.
 
-        :param input: List of inputs to the command, this will be manually
-            serialized but can also be a result of runspace_pool.serialize()
+        :param input: Input to the command. A sequence, like a list or tuple,
+            is sent as one input object per entry and an iterator, like a
+            generator, can yield a single object or a sequence of objects at a
+            time. A str or bytes value is a single object. Any other value is
+            sent as a single input object, None in an iterator or sequence is
+            sent as $null. The values will be serialized but can also be a
+            result of runspace_pool.serialize()
         :param add_to_history: Add the commands run to the pool history
         :param apartment_state: Override the RunspacePool apartment state with
             one just for this invocation
@@ -1239,7 +1273,19 @@ class PowerShell:
         if len(self.commands) == 0:
             raise InvalidPSRPOperation("Cannot invoke PowerShell without any commands being set")
 
-        no_input = input is None or not input
+        # A sequence is sent as one object per entry, an iterator yields
+        # either a single object or a sequence of objects per item, anything
+        # else is sent as a single object.
+        input_iter: c.Iterator[t.Any] | None = None
+        if isinstance(input, c.Iterator):
+            input_iter = t.cast(c.Iterator[t.Any], input)
+        elif _is_input_sequence(input):
+            if input:
+                input_iter = iter([input])
+        elif input is not None:
+            input_iter = iter([input])
+
+        no_input = input_iter is None
         apartment_state = apartment_state or self.runspace_pool.apartment_state
         host_info = HostInfo(host=self.runspace_pool.host)
 
@@ -1261,35 +1307,31 @@ class PowerShell:
         self._invoke(create_pipeline)
 
         # finally send the input if any was specified
-        if input is not None:
-            input_iter: c.Iterator[t.Any]
-            if isinstance(input, types.GeneratorType):
-                input_iter = input
-            else:
-
-                def input_gen(i: t.Any) -> c.Iterator[t.Any]:
-                    yield i
-
-                input_iter = input_gen(input)
-
+        if input_iter is not None:
             log.info("Sending input to remote Pipeline")
-            next_input: t.Any = next(input_iter)
-            while next_input is not None:
-                input_data: list[t.Any] = (
-                    t.cast("list[t.Any]", next_input) if isinstance(next_input, list) else [next_input]
-                )
-                input_msgs: list[ComplexObject] = [PipelineInput(data=d) for d in input_data]
+            # The next item is read ahead so EndOfPipelineInput can be sent
+            # with the last input, it is sent on its own if there was none.
+            end = object()
+            next_input: t.Any = next(input_iter, end)
+            while True:
+                input_msgs: list[ComplexObject] = []
+                if next_input is not end:
+                    input_data: c.Sequence[t.Any] = (
+                        t.cast(c.Sequence[t.Any], next_input) if _is_input_sequence(next_input) else [next_input]
+                    )
+                    input_msgs.extend(PipelineInput(data=d) for d in input_data)
+                    next_input = next(input_iter, end)
 
-                try:
-                    next_input = next(input_iter)
-                except StopIteration:
+                finished = next_input is end
+                if finished:
                     input_msgs.append(EndOfPipelineInput())
-                    next_input = None
 
                 fragments = self.runspace_pool._fragmenter.fragment_multiple(input_msgs, self.runspace_pool.id, self.id)
-
                 for fragment in fragments:
                     self.runspace_pool.shell.send("stdin", fragment, command_id=self._command_id)
+
+                if finished:
+                    break
 
     def end_invoke(self) -> list[t.Any]:
         """
@@ -1314,8 +1356,13 @@ class PowerShell:
         """
         Invoke the command and return the output collection of return objects.
 
-        :param input: List of inputs to the command, this will be manually
-            serialized but can also be a result of runspace_pool.serialize()
+        :param input: Input to the command. A sequence, like a list or tuple,
+            is sent as one input object per entry and an iterator, like a
+            generator, can yield a single object or a sequence of objects at a
+            time. A str or bytes value is a single object. Any other value is
+            sent as a single input object, None in an iterator or sequence is
+            sent as $null. The values will be serialized but can also be a
+            result of runspace_pool.serialize()
         :param add_to_history: Add the commands run to the pool history
         :param apartment_state: Override the RunspacePool apartment state with
             one just for this invocation
@@ -1367,12 +1414,13 @@ class PowerShell:
         """
         self.merge_error(to)
 
-        if version_equal_or_newer(self.runspace_pool.protocol_version or "", "2.2"):
+        protocol_version = self._get_protocol_version("merge PowerShell pipeline streams")
+        if version_equal_or_newer(protocol_version, "2.2"):
             self.merge_debug(to)
             self.merge_verbose(to)
             self.merge_warning(to)
 
-        if version_equal_or_newer(self.runspace_pool.protocol_version or "", "2.3"):
+        if version_equal_or_newer(protocol_version, "2.3"):
             self.merge_information(to)
         return self
 
@@ -1560,16 +1608,25 @@ class PowerShell:
             raise InvalidPSRPOperation("Invalid merge to option '%s', valid values %s" % (to, ", ".join(valid)))
 
         if min_protocol is not None:
-            if not version_equal_or_newer(self.runspace_pool.protocol_version or "", min_protocol):
+            protocol_version = self._get_protocol_version("merge PowerShell pipeline streams")
+            if not version_equal_or_newer(protocol_version, min_protocol):
                 error_msg = (
                     "Merge option for '%s' is not supported in the current protocol version %s, "
                     + "minimum version required %s"
-                ) % (merge, self.runspace_pool.protocol_version, min_protocol)
+                ) % (merge, protocol_version, min_protocol)
                 raise InvalidPSRPOperation(error_msg)
 
         to_value = getattr(PipelineResultTypes, to.upper())
         to_result = PipelineResultTypes(value=to_value)
         setattr(self.commands[-1], merge, to_result)
+
+    def _get_protocol_version(self, action: str) -> str:
+        # The protocol version is only known once the pool has been opened or
+        # connected, and commands are serialized differently depending on it.
+        protocol_version = self.runspace_pool.protocol_version
+        if protocol_version is None:
+            raise InvalidRunspacePoolStateError(self.runspace_pool.state, RunspacePoolState.OPENED, action)
+        return protocol_version
 
     def _process_error_record(
         self,
