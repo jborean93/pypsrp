@@ -1,7 +1,7 @@
 # pypsrp - Python PowerShell Remoting Protocol Client library
 
 [![Test workflow](https://github.com/jborean93/pypsrp/actions/workflows/ci.yml/badge.svg)](https://github.com/jborean93/pypsrp/actions/workflows/ci.yml)
-[![codecov](https://codecov.io/gh/jborean93/pypsrp/branch/master/graph/badge.svg)](https://codecov.io/gh/jborean93/pypsrp)
+[![codecov](https://codecov.io/gh/jborean93/pypsrp/branch/main/graph/badge.svg)](https://codecov.io/gh/jborean93/pypsrp)
 [![PyPI version](https://badge.fury.io/py/pypsrp.svg)](https://badge.fury.io/py/pypsrp)
 
 pypsrp is a Python client for the PowerShell Remoting Protocol (PSRP) and
@@ -440,20 +440,16 @@ information and should only be used for debugging purposes._
 
 ## Testing
 
-Any changes are more than welcome in pull request form, you can run the current
-test suite with:
+Any changes are more than welcome in pull request form. Dependencies are
+managed with [uv](https://docs.astral.sh/uv/), you can run the current test
+suite with:
 
 ```bash
-pip install -e .[dev]
-
-python -m pytest \
-    tests/tests_pypsrp \
-    --verbose \
-    --junitxml junit/test-results.xml \
-    --cov pypsrp \
-    --cov-report xml \
-    --cov-report term-missing
+uv sync
+uv run pytest -v --cov pypsrp --cov-report term-missing
 ```
+
+Run `uv lock` after changing the dependencies in `pyproject.toml`.
 
 A lot of the tests either simulate a remote Windows host but you can also run a
 lot of them against a real Windows host. To do this, set the following
@@ -511,6 +507,13 @@ tests;
 
 From here you can run the normal test suite and it will run all the integration
 tests.
+
+
+## Releasing
+
+1. Set the version in `pyproject.toml` and push a matching `v*` tag.
+2. CI builds and tests the release and attaches it to a draft GitHub release.
+3. Publishing the draft release uploads it to PyPI.
 
 
 ## Backlog

@@ -23,9 +23,11 @@ from pypsrp.wsman import (
 )
 
 try:
-    import requests_credssp
+    import requests_credssp  # noqa: F401
+
+    HAS_CREDSSP = True
 except ImportError:
-    requests_credssp = None
+    HAS_CREDSSP = False
 
 
 class _TransportTest(object):
@@ -759,7 +761,7 @@ class TestTransportHTTP(object):
         assert session.headers["Authorization"] == "http://schemas.dmtf.org/wbem/wsman/1/wsman/secprofile/https/mutual"
 
     @pytest.mark.skipif(
-        requests_credssp,
+        HAS_CREDSSP,
         reason="only raises if requests-credssp is not installed",
     )
     def test_build_credssp_not_imported(self):

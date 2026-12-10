@@ -116,5 +116,7 @@ ENV/
 # Vagrant
 .vagrant/
 
-uv.lock
 junit/
+
+# Local scratch notes
+scratch/
