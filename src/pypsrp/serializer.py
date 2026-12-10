@@ -191,7 +191,7 @@ class Serializer:
             return unpack_function(self, element)
 
         # not a primitive object, so try and decode the complex object
-        if type(metadata) is ObjectMeta and metadata.object is None:
+        if type(metadata) is ObjectMeta and metadata.object is None and metadata.tag != "IE":
             structures = _TYPE_METADATA
 
             # fallback to GenericComplexObject if no types were defined
@@ -242,7 +242,7 @@ class Serializer:
             obj = self._deserialize_obj(element, metadata)
         elif metadata.tag == "ObjDynamic":
             obj = self._deserialize_dynamic_obj(element, metadata)
-        elif metadata.tag == "LST":
+        elif metadata.tag in ["LST", "IE"]:
             obj = self._deserialize_lst(element, metadata)
         elif metadata.tag == "QUE":
             obj = self._deserialize_que(element)
@@ -598,7 +598,10 @@ class Serializer:
     ) -> list[t.Any]:
         value_meta = getattr(metadata, "list_value_meta", None)
 
-        list_value = list(self._deserialize_list_values(element, "LST", value_meta=value_meta))
+        # A bare <IE> element is the list itself, any other element, like the
+        # <Obj> wrapper of a typed list, contains the list as a child.
+        list_type = element.tag if element.tag in ["LST", "IE"] else "LST"
+        list_value = list(self._deserialize_list_values(element, list_type, value_meta=value_meta))
 
         return list_value
 
@@ -628,7 +631,16 @@ class Serializer:
         list_type: str,
         value_meta: ObjectMeta | None = None,
     ) -> c.Iterator[t.Any]:
-        entries = element.find(list_type)
+        # A list is either the element itself, like a bare <IE>/<LST> that
+        # was not wrapped in an <Obj>, or a child of the same name. An <Obj>
+        # wrapped list can also use the <IE> form, e.g. a System.Object[] is
+        # serialized as <Obj><IE>...</IE></Obj>.
+        if element.tag == list_type:
+            entries = element
+        else:
+            entries = element.find(list_type)
+            if entries is None:
+                entries = element.find("IE")
         if entries is None:
             return
 
