@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import http.server
 import importlib
 import os
+import threading
 import typing as t
 import uuid
 import xml.etree.ElementTree as ET
 
 import pytest
 import requests
+import requests.adapters
 from pytest_mock import MockerFixture
 from requests.auth import HTTPBasicAuth
 
@@ -27,6 +30,19 @@ from pypsrp.wsman import (
     WSManAction,
     _TransportHTTP,
 )
+
+_INTERNAL_ERROR_FAULT = (
+    '<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" '
+    + 'xmlns:f="http://schemas.microsoft.com/wbem/wsman/1/wsmanfault"><s:Body><s:Fault>'
+    + "<s:Code><s:Value>s:Receiver</s:Value></s:Code>"
+    + '<s:Reason><s:Text xml:lang="">Internal error</s:Text></s:Reason>'
+    + '<s:Detail><f:WSManFault Code="1359" Machine="host"><f:Message>Internal error</f:Message>'
+    + "</f:WSManFault></s:Detail></s:Fault></s:Body></s:Envelope>"
+)
+
+
+def _no_sleep(seconds: float) -> None:
+    del seconds
 
 
 def _has_credssp() -> bool:
@@ -531,6 +547,43 @@ class TestWSMan:
             + "request with the correct XML element."
         )
 
+    @pytest.mark.parametrize(
+        "code, failures, expected_calls, success",
+        [
+            (0x3FA, 1, 2, True),
+            (0x800703FA, 2, 3, True),
+            (0x3FA, 3, 3, False),
+            (5, 1, 1, False),
+        ],
+    )
+    def test_wsman_create_retry(
+        self, code: int, failures: int, expected_calls: int, success: bool, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sleeps: list[float] = []
+        monkeypatch.setattr("pypsrp.wsman.time.sleep", sleeps.append)
+        wsman = WSMan("")
+        actions: list[str] = []
+        response = ET.fromstring('<s:Envelope xmlns:s="%s"><s:Body /></s:Envelope>' % NAMESPACES["s"])
+
+        def invoke(action: str, *args: t.Any, **kwargs: t.Any) -> ET.Element:
+            del args, kwargs
+            actions.append(action)
+            if len(actions) <= failures:
+                raise WSManFaultError(code, "host", "reason", None, None, None)
+            return response
+
+        monkeypatch.setattr(wsman, "invoke", invoke)
+        resource = ET.Element("shell")
+
+        if success:
+            wsman.create("uri", resource)
+        else:
+            with pytest.raises(WSManFaultError):
+                wsman.create("uri", resource)
+
+        assert actions == [WSManAction.CREATE] * expected_calls
+        assert sleeps == [0.5] * (expected_calls - 1)
+
     def test_wsman_update_envelope_size_explicit(self) -> None:
         wsman = WSMan("")
         wsman.update_max_payload_size(4096)
@@ -975,6 +1028,61 @@ class TestTransportHTTP:
         assert session.auth.username == "user"
         assert session.auth.wrap_required is True
 
+    def test_build_session_retries(self) -> None:
+        transport = _TransportHTTP("", reconnection_retries=3, reconnection_backoff=1.5)
+        session = transport._build_session()
+        for scheme in ["http://", "https://"]:
+            retries = t.cast(requests.adapters.HTTPAdapter, session.get_adapter(scheme)).max_retries
+            assert retries.total == 3
+            assert retries.connect == 3
+            assert retries.read == 0
+            assert retries.status == 0
+            assert retries.backoff_factor == 1.5
+            assert not retries.status_forcelist
+
+    @pytest.mark.parametrize("retry_after", [False, True])
+    def test_send_status_not_retried(self, retry_after: bool) -> None:
+        # A sent request may have been processed so it must not be resent,
+        # even for a status code that is normally retryable.
+        received: list[bytes] = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                received.append(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                self.send_response(503)
+                if retry_after:
+                    self.send_header("Retry-After", "0")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, format: str, *args: t.Any) -> None:
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            transport = _TransportHTTP(
+                "127.0.0.1",
+                port=server.server_port,
+                ssl=False,
+                auth="basic",
+                username="user",
+                password="pass",
+                encryption="never",
+                reconnection_retries=3,
+                reconnection_backoff=0,
+            )
+            with pytest.raises(WinRMTransportError) as err:
+                transport.send(b"<message />")
+            transport.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        assert err.value.code == 503
+        assert received == [b"<message />"]
+
     def test_build_session_default(self) -> None:
         transport = _TransportHTTP("")
         session = transport._build_session()
@@ -1412,10 +1520,187 @@ class TestTransportHTTP:
         # Closing again is a no-op
         transport.close()
 
-    @pytest.mark.parametrize("backoff, expected", [(2.0, [2.0, 4.0, 8.0]), (0.5, [0.5, 1.0, 2.0])])
+    @pytest.mark.parametrize(
+        "backoff, expected",
+        [
+            (2.0, [2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 64.0, 64.0]),
+            (0.5, [0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 16.0, 16.0]),
+        ],
+    )
     def test_get_backoff(self, backoff: float, expected: list[float]) -> None:
+        # Doubles each attempt and is capped at 32 times the backoff.
         transport = _TransportHTTP("server", reconnection_backoff=backoff)
-        assert [transport._get_backoff(a) for a in range(1, 4)] == expected
+        assert [transport._get_backoff(a) for a in range(1, 9)] == expected
+
+    @pytest.mark.parametrize(
+        "error, retried",
+        [
+            (requests.exceptions.ReadTimeout(), True),
+            (requests.exceptions.ConnectTimeout(), True),
+            (requests.exceptions.ConnectionError("reset"), True),
+            (requests.exceptions.ChunkedEncodingError(), True),
+            (requests.exceptions.SSLError("bad cert"), False),
+            (AuthenticationError("denied"), False),
+            (WinRMTransportError("http", 500, ""), False),
+        ],
+    )
+    def test_send_transient_error_retry(self, error: Exception, retried: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+        sleeps: list[float] = []
+        monkeypatch.setattr("pypsrp.wsman.time.sleep", sleeps.append)
+        bodies: list[t.Any] = []
+
+        def send_request(self: _TransportHTTP, request: requests.PreparedRequest, **kwargs: t.Any) -> bytes:
+            del self, kwargs
+            bodies.append(request.body)
+            if len(bodies) == 1:
+                raise error
+            return b"response"
+
+        monkeypatch.setattr(_TransportHTTP, "_send_request", send_request)
+        transport = _TransportHTTP("server", ssl=True, auth="basic", username="u", password="p")
+
+        if not retried:
+            with pytest.raises(type(error)):
+                transport.send(b"message", retries_on_read_timeout=5)
+            assert bodies == [b"message"]
+            return
+
+        assert transport.send(b"message", retries_on_read_timeout=5) == b"response"
+        assert bodies == [b"message", b"message"]
+        assert sleeps == [2.0]
+
+    def test_send_transient_error_no_retries(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        calls: list[None] = []
+
+        def send_request(self: _TransportHTTP, request: requests.PreparedRequest, **kwargs: t.Any) -> bytes:
+            del self, request, kwargs
+            calls.append(None)
+            raise requests.exceptions.ConnectionError("reset")
+
+        monkeypatch.setattr(_TransportHTTP, "_send_request", send_request)
+        monkeypatch.setattr("pypsrp.wsman.time.sleep", _no_sleep)
+        transport = _TransportHTTP("server", ssl=True, auth="basic", username="u", password="p")
+
+        with pytest.raises(requests.exceptions.ConnectionError):
+            transport.send(b"message")
+        assert len(calls) == 1
+
+        calls.clear()
+        with pytest.raises(requests.exceptions.ConnectionError):
+            transport.send(b"message", retries_on_read_timeout=3)
+        assert len(calls) == 4
+
+    def test_send_transient_error_encrypted(self, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture) -> None:
+        # The retry is on a new connection so the auth handshake is redone and
+        # the message is encrypted with the new context. A failed handshake
+        # is retried too.
+        monkeypatch.setattr("pypsrp.wsman.time.sleep", _no_sleep)
+
+        def wrap_message(self: WinRMEncryption, message: bytes) -> tuple[str, bytes]:
+            del self
+            return "multipart/encrypted", b"wrapped " + message
+
+        monkeypatch.setattr(WinRMEncryption, "wrap_message", wrap_message)
+        calls: list[t.Any] = []
+        fail_at = {2, 3}
+
+        def send_request(self: _TransportHTTP, request: requests.PreparedRequest, **kwargs: t.Any) -> bytes:
+            del kwargs
+            assert self.session is not None
+            calls.append(request.body)
+            if request.body is None:
+                t.cast(HTTPNegotiateAuth, self.session.auth).contexts["server"] = mocker.MagicMock()
+            if len(calls) in fail_at:
+                raise requests.exceptions.ConnectionError("reset")
+            return b"response"
+
+        monkeypatch.setattr(_TransportHTTP, "_send_request", send_request)
+        transport = _TransportHTTP("server", ssl=False)
+
+        assert transport.send(b"message", retries_on_read_timeout=5) == b"response"
+        # handshake, message (reset), handshake (reset), handshake, message
+        assert calls == [None, b"wrapped message", None, None, b"wrapped message"]
+
+    @pytest.mark.parametrize(
+        "pending_timeout, elapsed, duplicates_allowed",
+        [
+            (50.0, 10.0, True),
+            (50.0, 60.0, False),
+            (None, 0.0, True),
+        ],
+    )
+    def test_send_pending_duplicate(
+        self,
+        pending_timeout: float | None,
+        elapsed: float,
+        duplicates_allowed: bool,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        sleeps: list[float] = []
+        monkeypatch.setattr("pypsrp.wsman.time.sleep", sleeps.append)
+        start = 1000.0
+        now = {"value": start}
+        monkeypatch.setattr("pypsrp.wsman.time.monotonic", lambda: now["value"])
+        calls: list[None] = []
+
+        def send_request(self: _TransportHTTP, request: requests.PreparedRequest, **kwargs: t.Any) -> bytes:
+            del self, request, kwargs
+            calls.append(None)
+            if len(calls) == 1:
+                raise requests.exceptions.ReadTimeout()
+            if len(calls) in (2, 3):
+                now["value"] = start + elapsed
+                raise WinRMTransportError("http", 500, _INTERNAL_ERROR_FAULT)
+            return b"response"
+
+        monkeypatch.setattr(_TransportHTTP, "_send_request", send_request)
+        transport = _TransportHTTP("server", ssl=True, auth="basic", username="u", password="p")
+
+        if not duplicates_allowed:
+            with pytest.raises(WinRMTransportError):
+                transport.send(b"message", retries_on_read_timeout=5, pending_timeout=pending_timeout)
+            assert len(calls) == 2
+            return
+
+        assert transport.send(b"message", retries_on_read_timeout=5, pending_timeout=pending_timeout) == b"response"
+        assert len(calls) == 4
+        # The retry backoff then one per duplicate, each counted separately
+        assert sleeps == [2.0, 2.0, 4.0]
+
+    def test_send_pending_duplicate_limit_without_timeout(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("pypsrp.wsman.time.sleep", _no_sleep)
+        calls: list[None] = []
+
+        def send_request(self: _TransportHTTP, request: requests.PreparedRequest, **kwargs: t.Any) -> bytes:
+            del self, request, kwargs
+            calls.append(None)
+            if len(calls) == 1:
+                raise requests.exceptions.ReadTimeout()
+            raise WinRMTransportError("http", 500, _INTERNAL_ERROR_FAULT)
+
+        monkeypatch.setattr(_TransportHTTP, "_send_request", send_request)
+        transport = _TransportHTTP("server", ssl=True, auth="basic", username="u", password="p")
+
+        with pytest.raises(WinRMTransportError):
+            transport.send(b"message", retries_on_read_timeout=2)
+        # 1 timeout, then the retry and 2 duplicates before giving up
+        assert len(calls) == 4
+
+    def test_send_internal_error_first_attempt_not_retried(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Without a resend the fault is not a duplicate and is raised.
+        calls: list[None] = []
+
+        def send_request(self: _TransportHTTP, request: requests.PreparedRequest, **kwargs: t.Any) -> bytes:
+            del self, request, kwargs
+            calls.append(None)
+            raise WinRMTransportError("http", 500, _INTERNAL_ERROR_FAULT)
+
+        monkeypatch.setattr(_TransportHTTP, "_send_request", send_request)
+        transport = _TransportHTTP("server", ssl=True, auth="basic", username="u", password="p")
+
+        with pytest.raises(WinRMTransportError):
+            transport.send(b"message", retries_on_read_timeout=5, pending_timeout=50)
+        assert len(calls) == 1
 
     @pytest.mark.parametrize(
         "ssl, server, port, path, expected",
