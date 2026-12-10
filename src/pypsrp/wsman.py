@@ -596,8 +596,11 @@ class WSMan:
         timeout: int | None = None,
     ) -> tuple[str, ET.Element]:
         log.debug(
-            "Creating WSMan header (Action: %s, Resource URI: %s, Option Set: %s, Selector Set: %s"
-            % (action, resource_uri, option_set, selector_set)
+            "Creating WSMan header (Action: %s, Resource URI: %s, Option Set: %s, Selector Set: %s",
+            action,
+            resource_uri,
+            option_set,
+            selector_set,
         )
         s = NAMESPACES["s"]
         wsa = NAMESPACES["wsa"]
@@ -961,12 +964,19 @@ class _TransportHTTP:
             boundary = boundary_match.group(1)
             encryption = t.cast(WinRMEncryption, self.encryption)
             response_content = encryption.unwrap_message(response.content, boundary)
-            response_text = response_content.decode()
+            encrypted = True
         else:
             response_content = response.content
-            response_text = response.text if response_content else ""
+            encrypted = False
 
-        log.debug("Received message: %s" % response_text)
+        def get_response_text() -> str:
+            # Decoding the response is only needed for logging and errors.
+            if encrypted:
+                return response_content.decode()
+            return response.text if response_content else ""
+
+        if log.isEnabledFor(logging.DEBUG):
+            log.debug("Received message: %s", get_response_text())
         # for testing, keep commented out
         # self._test_messages[-1]['response'] = response_text
         try:
@@ -977,7 +987,7 @@ class _TransportHTTP:
                 raise AuthenticationError("Failed to authenticate the user %s with %s" % (self.username, self.auth))
             else:
                 code = response.status_code
-                raise WinRMTransportError("http", code, response_text)
+                raise WinRMTransportError("http", code, get_response_text())
 
         return response_content
 

@@ -409,8 +409,28 @@ class Process:
         self.arguments = arguments
         self.state = CommandState.PENDING
         self.rc: int | None = None
-        self.stdout = b""
-        self.stderr = b""
+        # Output is collected in bytearrays to avoid copying the whole buffer
+        # on each poll, the stdout and stderr properties return bytes.
+        self._stdout = bytearray()
+        self._stderr = bytearray()
+
+    @property
+    def stdout(self) -> bytes:
+        """The stdout bytes received so far."""
+        return bytes(self._stdout)
+
+    @stdout.setter
+    def stdout(self, value: bytes) -> None:
+        self._stdout = bytearray(value)
+
+    @property
+    def stderr(self) -> bytes:
+        """The stderr bytes received so far."""
+        return bytes(self._stderr)
+
+    @stderr.setter
+    def stderr(self, value: bytes) -> None:
+        self._stderr = bytearray(value)
 
     def begin_invoke(self) -> None:
         """
@@ -454,8 +474,8 @@ class Process:
             else:
                 raise exc
         else:
-            self.stdout += buffer["stdout"]
-            self.stderr += buffer["stderr"]
+            self._stdout += buffer["stdout"]
+            self._stderr += buffer["stderr"]
 
     def send(self, data: bytes, end: bool = True) -> None:
         """

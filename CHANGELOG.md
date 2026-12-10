@@ -8,6 +8,11 @@
 * Fix `HTTP 413` errors when sending large messages, like `Client.copy`, with CredSSP message encryption over HTTP
   * The payload size now accounts for the message encryption overhead, which CredSSP adds to each 16KiB chunk
   * The PSRP fragment size no longer loses its header allowance when the envelope size is raised to 500KiB
+* Improved performance of CLIXML serialization and deserialization by building the type lookup tables once rather than on each call
+* Improved performance of serializing strings that contain no characters that need escaping, such as the base64 data sent by `Client.copy`
+* Improved performance of PSRP message parsing and of debug logging when debug logging is disabled
+* Improved performance of collecting large WinRS `Process` output
+* Fix serializing a value with metadata that has no tag set changing the metadata, so a later value of a different type serialized with the same metadata used the wrong type
 
 ## 0.9.1 - 2026-03-16
 

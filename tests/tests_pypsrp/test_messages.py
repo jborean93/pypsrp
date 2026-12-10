@@ -14,6 +14,27 @@ from pypsrp.messages import (
 from pypsrp.serializer import Serializer
 
 
+class TestMessage:
+    def test_ids_as_str_or_uuid(self) -> None:
+        serializer = Serializer()
+        rpid = uuid.UUID("11111111-2222-3333-4444-555555555555")
+        pid = uuid.UUID("66666666-7777-8888-9999-000000000000")
+
+        from_str = Message(0x2, str(rpid), str(pid), PublicKeyRequest(), serializer)
+        from_uuid = Message(0x2, rpid, pid, PublicKeyRequest(), serializer)
+        empty = Message(0x2, None, None, PublicKeyRequest(), serializer)
+
+        assert from_str.rpid == from_uuid.rpid == rpid
+        assert from_str.pid == from_uuid.pid == pid
+        assert empty.rpid == empty.pid == uuid.UUID(int=0)
+        assert from_str.pack() == from_uuid.pack()
+
+        actual = Message.unpack(from_uuid.pack(), serializer)
+        assert actual.rpid == rpid
+        assert actual.pid == pid
+        assert actual.message_type == MessageType.PUBLIC_KEY_REQUEST
+
+
 class TestPublicKeyRequest:
     def test_create_public_key_request(self) -> None:
         pub_key_req = PublicKeyRequest()
