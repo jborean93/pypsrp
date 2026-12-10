@@ -543,3 +543,56 @@ class TestSerializer:
             "Microsoft.Exchange.Data.ObjectId",
             "System.Object",
         ]
+
+    def test_deserialize_ie_list(self) -> None:
+        serializer = Serializer()
+        xml = "<IE><S>0</S><S>1</S><S>2</S></IE>"
+
+        actual = serializer.deserialize(xml)
+        assert actual == ["0", "1", "2"]
+
+    def test_deserialize_ie_list_in_obj(self) -> None:
+        # A System.Object[] is serialized as an Obj wrapped IE list.
+        serializer = Serializer()
+        xml = (
+            '<Obj RefId="0"><TN RefId="0"><T>System.Object[]</T>'
+            "<T>System.Array</T><T>System.Object</T></TN>"
+            "<IE><S>0</S><S>1</S><S>2</S></IE></Obj>"
+        )
+
+        actual = serializer.deserialize(xml)
+        assert actual == ["0", "1", "2"]
+
+    def test_deserialize_ie_list_registers_ref_ids(self) -> None:
+        # Objects inside an IE list must be registered so a later Ref to them
+        # resolves, see https://github.com/jborean93/pypsrp/issues/155
+        serializer = Serializer()
+        xml = """<Obj RefId="0">
+    <TN RefId="0">
+        <T>System.Management.Automation.PSObject</T>
+        <T>System.Object</T>
+    </TN>
+    <Props>
+        <Obj N="Cultures" RefId="17">
+            <TN RefId="17">
+                <T>System.Object[]</T>
+                <T>System.Array</T>
+                <T>System.Object</T>
+            </TN>
+            <IE>
+                <Obj RefId="18">
+                    <TN RefId="18">
+                        <T>System.Globalization.CultureInfo</T>
+                        <T>System.Object</T>
+                    </TN>
+                    <ToString>en-US</ToString>
+                </Obj>
+            </IE>
+        </Obj>
+        <Ref N="UICulture" RefId="18"/>
+    </Props>
+</Obj>"""
+
+        actual = serializer.deserialize(xml)
+        assert str(actual.adapted_properties["UICulture"]) == "en-US"
+        assert str(actual.adapted_properties["Cultures"][0]) == "en-US"
