@@ -57,6 +57,31 @@ log = logging.getLogger(__name__)
 
 SUPPORTED_AUTHS = ["basic", "certificate", "credssp", "kerberos", "negotiate", "ntlm"]
 
+# ERROR_INTERNAL_ERROR, returned when a retried Receive has the same message id
+# as one the server is still processing.
+_ERROR_INTERNAL_ERROR = 0x0000054F
+
+# Extra time on top of the operation timeout the server may take to finish a
+# Receive, used to stop waiting for an original Receive after a retry.
+_RECEIVE_PENDING_GRACE = 30
+
+# ERROR_KEY_DELETED, a transient failure when creating a shell. It can come
+# from DCOM starting wsmprovhost or from WinRS loading the user environment.
+_CREATE_RETRY_FAULTS = (0x000003FA, 0x800703FA)
+_CREATE_RETRIES = 2
+_CREATE_RETRY_DELAY = 0.5
+
+
+def _is_transient_error(error: BaseException) -> bool:
+    # A timeout or the connection being refused or reset, a new connection
+    # may recover from these. TLS failures are a ConnectionError but won't
+    # be fixed by trying again.
+    return isinstance(
+        error,
+        (requests.exceptions.Timeout, requests.exceptions.ConnectionError, requests.exceptions.ChunkedEncodingError),
+    ) and not isinstance(error, requests.exceptions.SSLError)
+
+
 # The multipart boundary parameter, either double quoted, single quoted or
 # unquoted.
 _BOUNDARY_PATTERN = re.compile(r"""boundary=(?:"([^"]*)"|'([^']*)'|([^;\s]+))""")
@@ -199,11 +224,12 @@ class WSMan:
             request. This specifies the format in which numerical data is
             presented in the response text. The value should be in the format
             described by RFC 3066, with the default being the value of locale.
-        :param int reconnection_retries: Number of retries on connection
-            problems
+        :param int reconnection_retries: Number of retries when a connection
+            to the server cannot be made. A request that was sent is not
+            retried, apart from Receive requests on a read timeout
         :param float reconnection_backoff: Number of seconds to backoff in
             between reconnection attempts (first sleeps X, then sleeps 2*X,
-            4*X, 8*X, ...)
+            4*X, 8*X, ... up to 32*X)
         :param kwargs: Dynamic kwargs based on the auth protocol set
             # auth='certificate'
             certificate_key_pem: The path to the cert key pem file
@@ -316,7 +342,22 @@ class WSMan:
         selector_set: SelectorSet | None = None,
         timeout: int | None = None,
     ) -> ET.Element:
-        res = self.invoke(WSManAction.CREATE, resource_uri, resource, option_set, selector_set, timeout)
+        retries = 0
+        while True:
+            try:
+                # Each attempt is a new request with a new message id.
+                res = self.invoke(WSManAction.CREATE, resource_uri, resource, option_set, selector_set, timeout)
+                break
+            except WSManFaultError as err:
+                if err.code not in _CREATE_RETRY_FAULTS or retries >= _CREATE_RETRIES:
+                    raise
+
+                retries += 1
+                log.warning(
+                    "Create failed with ERROR_KEY_DELETED (code %s), retry %d/%d", err.code, retries, _CREATE_RETRIES
+                )
+                time.sleep(_CREATE_RETRY_DELAY)
+
         return t.cast(ET.Element, res.find("s:Body", namespaces=NAMESPACES))  # WSMan always has this present
 
     def disconnect(
@@ -393,9 +434,10 @@ class WSMan:
         selector_set: SelectorSet | None = None,
         timeout: int | None = None,
     ) -> ET.Element:
-        # Receiving data can sometimes timeout if the server has bounced the
-        # network adapter. Luckily just sending the exact same request again
-        # will return the same data so we can safely retry
+        # Receiving data can fail if the connection drops, for example when
+        # the server has bounced the network adapter. Sending the exact same
+        # request, with the same message id, on a new connection will return
+        # the same data so we can safely retry
         res = self.invoke(
             WSManAction.RECEIVE,
             resource_uri,
@@ -497,8 +539,10 @@ class WSMan:
         :param selector_set: a wsman.SelectorSet to add to the request
         :param timeout: Override the default wsman:OperationTimeout value for
             the request, this should be an int in seconds.
-        :param retries_on_read_timeout: The number of retries to attempt if the
-            request fails due to a read timeout.
+        :param retries_on_read_timeout: The number of times to resend the
+            same request on a new connection if it fails with a timeout or the
+            connection is refused or reset. Only use this for requests that
+            are safe to repeat, like Receive.
         :return: The ET Element of the response XML from the server
         """
         s = NAMESPACES["s"]
@@ -527,6 +571,7 @@ class WSMan:
                 xml,
                 retries_on_read_timeout=retries_on_read_timeout,
                 timeout=http_timeout,
+                pending_timeout=(timeout or self.operation_timeout) + _RECEIVE_PENDING_GRACE,
             )
         except WinRMTransportError as err:
             try:
@@ -873,8 +918,9 @@ class _TransportHTTP:
         self.encryption = None
 
     def _get_backoff(self, attempt: int) -> float:
-        # attempt is 1 for the first retry, this sleeps X, 2*X, 4*X, ...
-        return self.reconnection_backoff * (2 ** (attempt - 1))
+        # attempt is 1 for the first retry, this sleeps X, 2*X, 4*X, ... up to
+        # 32*X so a large retry count doesn't produce an absurd wait.
+        return self.reconnection_backoff * (2 ** (min(attempt, 6) - 1))
 
     def send(
         self,
@@ -882,13 +928,30 @@ class _TransportHTTP:
         *,
         retries_on_read_timeout: int = 0,
         timeout: int | float | tuple[int | float, int | float] | None = None,
+        pending_timeout: float | None = None,
     ) -> bytes:
+        """Sends the message and returns the response.
+
+        :param message: The WSMan message to send.
+        :param retries_on_read_timeout: The number of times to resend the
+            message on a new connection after a timeout or the connection is
+            refused or reset. The message is resent as is so it must be safe to
+            repeat, like a Receive.
+        :param timeout: The HTTP timeout to use for the request.
+        :param pending_timeout: When a resent message is rejected because the
+            server is still processing the original, keep resending until this
+            many seconds have passed since the message was first sent. If not
+            set this is limited to retries_on_read_timeout attempts instead.
+        :return: The response bytes.
+        """
         # The endpoint is always built with a host by _create_endpoint().
         hostname = t.cast(str, get_hostname(self.endpoint))
         if self.session is None:
             self.session = self._build_session()
 
         attempt = 0
+        duplicates = 0
+        first_sent = time.monotonic()
         reauthenticated = False
         while True:
             # need to send an initial blank message to setup the security
@@ -899,12 +962,18 @@ class _TransportHTTP:
 
                 try:
                     self._send_request(prep_request, timeout=timeout)
-                except (requests.ReadTimeout, requests.ConnectTimeout) as e:
-                    log.exception("%s during initial authentication request - attempt %d", type(e).__name__, attempt)
-                    if attempt == retries_on_read_timeout:
+                except Exception as e:
+                    if not _is_transient_error(e) or attempt >= retries_on_read_timeout:
                         raise
 
                     attempt += 1
+                    log.warning(
+                        "%s during initial authentication request, retry %d/%d",
+                        type(e).__name__,
+                        attempt,
+                        retries_on_read_timeout,
+                        exc_info=True,
+                    )
                     time.sleep(self._get_backoff(attempt))
                     continue
 
@@ -951,18 +1020,37 @@ class _TransportHTTP:
                     prep_request,
                     timeout=timeout,
                 )
-            except (requests.ReadTimeout, requests.ConnectTimeout) as e:
-                log.exception("%s during WSMan request - attempt %d", type(e).__name__, attempt)
-                if attempt == retries_on_read_timeout:
-                    raise
+            except Exception as e:
+                if _is_transient_error(e) and attempt < retries_on_read_timeout:
+                    # The failed connection is discarded so the message is
+                    # resent on a new one, which needs a new auth context for
+                    # the encryption.
+                    self.encryption = None
 
-                # On a failure the encryption state is invalidated and needs to
-                # be recreated after authentication is done.
-                self.encryption = None
+                    attempt += 1
+                    log.warning(
+                        "%s during WSMan request, retry %d/%d",
+                        type(e).__name__,
+                        attempt,
+                        retries_on_read_timeout,
+                        exc_info=True,
+                    )
+                    time.sleep(self._get_backoff(attempt))
+                    continue
 
-                attempt += 1
-                time.sleep(self._get_backoff(attempt))
-            except Exception:
+                if attempt > 0 and self._is_pending_duplicate(
+                    e, first_sent, duplicates, pending_timeout, retries_on_read_timeout
+                ):
+                    # The server still has the original message, it had
+                    # nothing to send back when the connection dropped. It
+                    # rejects the resent one until the original produces data
+                    # or reaches the operation timeout, then the resent message
+                    # gets that result.
+                    duplicates += 1
+                    log.warning("Server is still processing the original request, resending (%d)", duplicates)
+                    time.sleep(self._get_backoff(duplicates))
+                    continue
+
                 # If the keep-alive connection was closed, the request goes out
                 # on a new connection which the auth handler authenticates
                 # with a new context. The body was still encrypted with the old
@@ -982,6 +1070,30 @@ class _TransportHTTP:
                 reauthenticated = True
                 self.close()
                 self.session = self._build_session()
+
+    @staticmethod
+    def _is_pending_duplicate(
+        error: Exception,
+        first_sent: float,
+        duplicates: int,
+        pending_timeout: float | None,
+        retries: int,
+    ) -> bool:
+        if not isinstance(error, WinRMTransportError) or not error.response_text:
+            return False
+
+        try:
+            code = WSMan._parse_wsman_fault(error.response_text).code
+        except ET.ParseError:
+            return False
+
+        if code != _ERROR_INTERNAL_ERROR:
+            return False
+
+        if pending_timeout is None:
+            return duplicates < retries
+
+        return time.monotonic() - first_sent < pending_timeout
 
     def _get_auth_context(self, hostname: str) -> t.Any:
         # The auth handlers that support message encryption store the
@@ -1068,26 +1180,18 @@ class _TransportHTTP:
                 proxy_key: False,  # pyright: ignore[reportAttributeAccessIssue]
             }
 
-        # Retry on connection errors, with a backoff factor
-        retry_kwargs: dict[str, t.Any] = {
-            "total": self.reconnection_retries,
-            "connect": self.reconnection_retries,
-            "status": self.reconnection_retries,
-            "read": 0,
-            "backoff_factor": self.reconnection_backoff,
-            "status_forcelist": (425, 429, 503),
-        }
-        try:
-            retries = Retry(**retry_kwargs)
-        except TypeError:
-            # Status was added in urllib3 >= 1.21 (Requests >= 2.14.0), remove
-            # the status retry counter and try again. The user should upgrade
-            # to a newer version
-            log.warning(
-                "Using an older requests version that without support for status retries, ignoring.", exc_info=True
-            )
-            del retry_kwargs["status"]
-            retries = Retry(**retry_kwargs)
+        # Only retry when the connection could not be made, the request was
+        # not sent so it is safe to try again. Once sent it may have been
+        # processed and most WSMan operations are not safe to repeat, with
+        # message encryption the server may also reject the same encrypted
+        # body. Receive handles its own retries on a read timeout.
+        retries = Retry(
+            total=self.reconnection_retries,
+            connect=self.reconnection_retries,
+            read=0,
+            status=0,
+            backoff_factor=self.reconnection_backoff,
+        )
 
         session.mount(
             "http://",

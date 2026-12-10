@@ -32,6 +32,13 @@
 * Fix serializing a value with the `ToString` tag raising a `TypeError`
 * Fix reading the boundary of an encrypted response when it is single quoted or not quoted
 * The reconnection backoff now sleeps for the documented `X, 2*X, 4*X, ...` seconds, it was `2*X, 4*X, ...` for the initial authentication request and `X, 3*X, 7*X, ...` for other requests
+* Removed the unused retry on HTTP status `425`, `429` and `503` responses, it never ran for `POST` requests and resending a WSMan request that may have been processed is not safe
+  * `reconnection_retries` still retries a request when the connection to the server cannot be made
+* Improved recovery of WSMan `Receive` requests from network failures
+  * A `Receive` is now also resent when the connection is refused or reset, previously only a timeout was retried
+  * When a resent `Receive` is rejected because the server is still processing the original, it is resent until the original completes or the operation timeout plus 30 seconds has passed
+  * The backoff between retries is capped at 32 times `reconnection_backoff`
+* Retry creating a shell up to 2 times when it fails with the transient `ERROR_KEY_DELETED` error
 
 ## 0.9.1 - 2026-03-16
 
