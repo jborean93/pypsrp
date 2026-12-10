@@ -69,6 +69,13 @@ class TestSerializer:
             data = data.value
         assert deserial_actual == data
 
+    def test_serialize_to_string_tag(self) -> None:
+        serializer = Serializer()
+        actual = serializer.serialize("a<b_x000A_", ObjectMeta("ToString"))
+        assert actual is not None
+        assert ET.tostring(actual).decode() == "<ToString>a&lt;b_x005F_x000A_</ToString>"
+        assert serializer.deserialize(actual) == "a<b_x000A_"
+
     def test_serialize_byte_string_py3(self) -> None:
         serialzier = Serializer()
         expected = "<BA>YWJj</BA>"

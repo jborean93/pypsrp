@@ -1138,6 +1138,58 @@ class TestTransportHTTP:
         assert wrap_mock.call_args_list[0][0][0] == b"message"
         assert wrap_mock.call_args_list[1][0][0] == b"message 2"
 
+    @pytest.mark.parametrize("reauth_count, expect_success", [(0, False), (1, True), (2, False)])
+    def test_send_with_encryption_reauthenticated(
+        self, reauth_count: int, expect_success: bool, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture
+    ) -> None:
+        # reauth_count 0 is a failure without the auth context changing, the
+        # others simulate the keep-alive connection being re-authenticated
+        # under the request that many times in a row.
+        bodies: list[t.Any] = []
+        sessions: list[t.Any] = []
+        remaining = {"reauth": reauth_count, "fail": 1 if reauth_count == 0 else 0}
+
+        def send_request(self: _TransportHTTP, request: requests.PreparedRequest, **kwargs: t.Any) -> bytes:
+            del kwargs
+            assert self.session is not None
+            auth = t.cast(HTTPNegotiateAuth, self.session.auth)
+            bodies.append(request.body)
+            sessions.append(self.session)
+
+            if request.body is None:
+                auth.contexts["server"] = mocker.MagicMock()
+            elif len(bodies) > 2 and (remaining["reauth"] or remaining["fail"]):
+                if remaining["reauth"]:
+                    remaining["reauth"] -= 1
+                    auth.contexts["server"] = mocker.MagicMock()
+                else:
+                    remaining["fail"] -= 1
+                raise WinRMTransportError("http", 400, "")
+            return b"response"
+
+        monkeypatch.setattr(_TransportHTTP, "_send_request", send_request)
+        monkeypatch.setattr(
+            WinRMEncryption, "wrap_message", mocker.MagicMock(return_value=("multipart/encrypted", b"wrapped"))
+        )
+
+        transport = _TransportHTTP("server", ssl=False)
+        transport.send(b"message")
+        first_session = transport.session
+
+        if not expect_success:
+            with pytest.raises(WinRMTransportError):
+                transport.send(b"message 2")
+            return
+
+        assert transport.send(b"message 2") == b"response"
+        # A new session with a new handshake was used to resend the message
+        assert bodies == [None, b"wrapped", b"wrapped", None, b"wrapped"]
+        assert sessions[2] is first_session
+        assert sessions[3] is not first_session
+        assert transport.session is sessions[3]
+        assert transport.encryption is not None
+        assert transport.encryption.context is t.cast(HTTPNegotiateAuth, sessions[3].auth).contexts["server"]
+
     def test_send_default(self, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture) -> None:
         response = requests.Response()
         response.status_code = 200
@@ -1315,6 +1367,55 @@ class TestTransportHTTP:
         assert unwrap_mock.call_count == 1
         assert unwrap_mock.call_args[0] == (b"content", "Encrypted Boundary")
         assert unwrap_mock.call_args[1] == {}
+
+    @pytest.mark.parametrize(
+        "boundary_param, expected",
+        [
+            ('boundary="Encrypted Boundary"', "Encrypted Boundary"),
+            ("boundary='Encrypted Boundary'", "Encrypted Boundary"),
+            ("boundary=EncryptedBoundary", "EncryptedBoundary"),
+            ('boundary="Encrypted Boundary";charset="utf-8"', "Encrypted Boundary"),
+            ("boundary=EncryptedBoundary;charset=utf-8", "EncryptedBoundary"),
+        ],
+    )
+    def test_send_winrm_encrypted_boundary(
+        self, boundary_param: str, expected: str, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture
+    ) -> None:
+        response = requests.Response()
+        response.status_code = 200
+        response._content = b"content"
+        response.headers["content-type"] = (
+            'multipart/encrypted;protocol="application/HTTP-SPNEGO-session-encrypted";' + boundary_param
+        )
+
+        monkeypatch.setattr(requests.Session, "send", mocker.MagicMock(return_value=response))
+        unwrap_mock = mocker.MagicMock(return_value=b"unwrapped content")
+        monkeypatch.setattr(WinRMEncryption, "unwrap_message", unwrap_mock)
+
+        transport = _TransportHTTP("server", ssl=False)
+        transport.encryption = WinRMEncryption(None, WinRMEncryption.SPNEGO)
+        transport.session = transport._build_session()
+        request = requests.Request("POST", transport.endpoint, data=b"data")
+
+        transport._send_request(transport.session.prepare_request(request))
+        assert unwrap_mock.call_args[0] == (b"content", expected)
+
+    def test_close_resets_session(self) -> None:
+        transport = _TransportHTTP("server", ssl=False)
+        transport.session = transport._build_session()
+        transport.encryption = WinRMEncryption(None, WinRMEncryption.SPNEGO)
+
+        transport.close()
+        assert transport.session is None
+        assert transport.encryption is None
+
+        # Closing again is a no-op
+        transport.close()
+
+    @pytest.mark.parametrize("backoff, expected", [(2.0, [2.0, 4.0, 8.0]), (0.5, [0.5, 1.0, 2.0])])
+    def test_get_backoff(self, backoff: float, expected: list[float]) -> None:
+        transport = _TransportHTTP("server", reconnection_backoff=backoff)
+        assert [transport._get_backoff(a) for a in range(1, 4)] == expected
 
     @pytest.mark.parametrize(
         "ssl, server, port, path, expected",

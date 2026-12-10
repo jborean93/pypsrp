@@ -136,8 +136,13 @@ class Message:
             msg = b""
         elif self.message_type == MessageType.PIPELINE_INPUT:
             pipeline_input = t.cast(PipelineInput, self.data)
-            serialized_input = self._serializer.serialize(pipeline_input.data)
-            msg = serialized_input if serialized_input is not None else b""
+            if pipeline_input.data is None:
+                # The server rejects <Nil />, a null input object is sent as
+                # an empty message like the PowerShell client does.
+                msg = b""
+            else:
+                serialized_input = self._serializer.serialize(pipeline_input.data)
+                msg = serialized_input if serialized_input is not None else b""
         elif self.message_type == MessageType.CONNECT_RUNSPACEPOOL and (
             t.cast(ConnectRunspacePool, self.data).min_runspaces is None
             and t.cast(ConnectRunspacePool, self.data).max_runspaces is None

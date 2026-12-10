@@ -1,10 +1,14 @@
+import struct
 import uuid
+
+import pytest
 
 from pypsrp.complex_objects import HostMethodIdentifier, ObjectMeta
 from pypsrp.messages import (
     ErrorRecordMessage,
     Message,
     MessageType,
+    PipelineInput,
     PublicKeyRequest,
     RunspacePoolHostCall,
     RunspacePoolHostResponse,
@@ -33,6 +37,17 @@ class TestMessage:
         assert actual.rpid == rpid
         assert actual.pid == pid
         assert actual.message_type == MessageType.PUBLIC_KEY_REQUEST
+
+
+class TestPipelineInput:
+    @pytest.mark.parametrize("value, expected", [(1, b"<I32>1</I32>"), ("", b"<S />"), (None, b"")])
+    def test_pack_pipeline_input(self, value: object, expected: bytes) -> None:
+        # PowerShell sends a null input object as an empty message, the server
+        # rejects <Nil />.
+        msg = Message(0x2, None, None, PipelineInput(data=value), Serializer())
+        actual = msg.pack()
+        assert struct.unpack("<I", actual[4:8])[0] == MessageType.PIPELINE_INPUT
+        assert actual[40:] == expected
 
 
 class TestPublicKeyRequest:

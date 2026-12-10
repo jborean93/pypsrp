@@ -1,10 +1,9 @@
 # Copyright: (c) 2019, Jordan Borean (@jborean93) <jborean93@gmail.com>
 # MIT License (see LICENSE or https://opensource.org/licenses/MIT)
 
-# Need to output as a base64 string as PS Runspaces will create individual byte objects for each byte in a byte
-# array which has way more overhead than a single base64 string. I also wanted to output in chunks and have the
-# local side process the output in parallel for large files but it seems like the base64 stream is getting sent
-# in one chunk when in a loop so scratch that idea.
+# Need to output as base64 strings as PS Runspaces will create individual byte objects for each byte in a byte
+# array which has way more overhead than a single base64 string. The file is output in chunks followed by the
+# SHA1 hash of the whole file as the last output object.
 
 $ErrorActionPreference = 'Stop'
 $raw_src_path = $MyInvocation.UnboundArguments[0]
@@ -22,25 +21,25 @@ if (Test-Path -LiteralPath $src_path -PathType Container) {
 
 $algo = [System.Security.Cryptography.SHA1CryptoServiceProvider]::Create()
 $src = New-Object -TypeName System.IO.FileInfo -ArgumentList $src_path
-$offset = 0
+# Each chunk is output as its own base64 string so the file is never fully
+# held in memory and the client can write it out as it arrives.
+$buffer = New-Object -TypeName byte[] -ArgumentList 1048576
 $fs = $src.OpenRead()
-$bytes_to_read = $fs.Length
 try {
-    while ($bytes_to_read -ne 0) {
-        $bytes = New-Object -TypeName byte[] -ArgumentList $bytes_to_read
-        $read = $fs.Read($bytes, $offset, $bytes_to_read)
+    while ($true) {
+        $read = $fs.Read($buffer, 0, $buffer.Length)
+        if ($read -eq 0) {
+            break
+        }
 
-        Write-Output -InputObject ([System.Convert]::ToBase64String($bytes))
-        $bytes_to_read -= $read
-        $offset += $read
-
-        $algo.TransformBlock($bytes, 0, $bytes.Length, $bytes, 0) > $null
+        $algo.TransformBlock($buffer, 0, $read, $buffer, 0) > $null
+        Write-Output -InputObject ([System.Convert]::ToBase64String($buffer, 0, $read))
     }
 } finally {
     $fs.Dispose()
 }
 
 # Output the actual hash of the file so the client can validate the fetch data isn't mangled.
-$algo.TransformFinalBlock($bytes, 0, 0) > $Null
+$algo.TransformFinalBlock($buffer, 0, 0) > $null
 $hash = [System.BitConverter]::ToString($algo.Hash)
 $hash.Replace("-", "").ToLowerInvariant()

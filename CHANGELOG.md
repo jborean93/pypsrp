@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.9.2 - TBD
+## 0.10.0 - TBD
 
 * Improved performance of PSRP fragment parsing and reassembly, large messages such as `Client.fetch` output were reassembled in quadratic time
 * Improved performance of CLIXML deserialization by only serializing an element back to XML when needed
@@ -13,6 +13,25 @@
 * Improved performance of PSRP message parsing and of debug logging when debug logging is disabled
 * Improved performance of collecting large WinRS `Process` output
 * Fix serializing a value with metadata that has no tag set changing the metadata, so a later value of a different type serialized with the same metadata used the wrong type
+* Fix requests failing with message encryption over HTTP after the server closed an idle connection, or after `WSMan.close()`
+  * The message was encrypted with the old authentication context, it is now resent on a new connection
+* Fix an error closing a `RunspacePool`, `PowerShell` or `WinRS` object in a `with` block replacing the original error raised in that block
+  * A `RunspacePool` that fails to close is now set to `Broken`
+* Fix `Client.fetch` failing on an empty file
+* `Client.fetch` now reads and sends the file in 1MiB chunks rather than all at once, and writes each chunk locally as it is received
+* Fix `PowerShell.invoke` and `begin_invoke` input handling
+  * An empty generator no longer raises `StopIteration` and leaves the pipeline waiting for input
+  * Any iterator is treated like a generator, previously only a generator was and other iterators failed to serialize
+  * Any sequence, like a tuple, is sent as one input object per entry like a list, previously only a list was and other sequences failed to serialize. A `str` or `bytes` value is still a single object
+  * A falsy input like `0`, `""` or `False` is now sent, it was previously ignored by the server
+  * `None` from a generator or in a sequence is now sent as `$null`, the server rejected it before and a generator yielding `None` ended the input and left the pipeline waiting
+  * An empty list no longer sends an end of input message to a pipeline created without input
+* Fix `PowerShell.add_script`, `add_cmdlet` and the `merge_*` methods failing with an unclear `ValueError` when the `RunspacePool` has not been opened, they now raise `InvalidRunspacePoolStateError`
+* Fix a `PUBLIC_KEY_REQUEST` from the server not starting a key exchange
+* Fix `WinRS.receive` raising a `KeyError` when the server returns a stream that was not requested
+* Fix serializing a value with the `ToString` tag raising a `TypeError`
+* Fix reading the boundary of an encrypted response when it is single quoted or not quoted
+* The reconnection backoff now sleeps for the documented `X, 2*X, 4*X, ...` seconds, it was `2*X, 4*X, ...` for the initial authentication request and `X, 3*X, 7*X, ...` for other requests
 
 ## 0.9.1 - 2026-03-16
 

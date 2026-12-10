@@ -1,3 +1,5 @@
+import collections
+import collections.abc as c
 import logging
 import time
 import typing as t
@@ -24,7 +26,9 @@ from pypsrp.exceptions import (
     WSManFaultError,
 )
 from pypsrp.messages import (
+    CreatePipeline,
     Destination,
+    EndOfPipelineInput,
     Message,
     MessageType,
     PipelineInput,
@@ -75,6 +79,10 @@ class RSPoolTest:
     def __init__(self) -> None:
         self.protocol_version = "2.3"
         self.pipelines: dict[str, PowerShell] = {}
+
+
+def _gen(*items: t.Any) -> c.Iterator[t.Any]:
+    yield from items
 
 
 def rs_pool_test() -> RunspacePool:
@@ -518,6 +526,52 @@ class TestRunspacePool:
             rs.reset_runspace_state()
         assert str(err.value) == "Cannot reset runspace state on protocol versions older than 2.3, actual: 2.2"
 
+    def test_psrp_close_failure_sets_broken(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        rs = RunspacePool(WSMan(""))
+        rs.state = RunspacePoolState.OPENED
+
+        def close_fail() -> None:
+            raise ConnectionError("close failed")
+
+        monkeypatch.setattr(rs.shell, "close", close_fail)
+        with pytest.raises(ConnectionError, match="close failed"):
+            rs.close()
+        assert rs.state == RunspacePoolState.BROKEN
+
+        # Already broken so another close is a no-op
+        rs.close()
+
+    def test_psrp_exit_keeps_original_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        rs = RunspacePool(WSMan(""))
+
+        def open_pool() -> None:
+            rs.state = RunspacePoolState.OPENED
+
+        def close_fail() -> None:
+            raise ConnectionError("close failed")
+
+        monkeypatch.setattr(rs, "open", open_pool)
+        monkeypatch.setattr(rs.shell, "close", close_fail)
+        with pytest.raises(ValueError, match="original"):
+            with rs:
+                raise ValueError("original")
+        assert rs.state == RunspacePoolState.BROKEN
+
+    def test_psrp_exit_raises_close_error_without_original(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        rs = RunspacePool(WSMan(""))
+
+        def open_pool() -> None:
+            rs.state = RunspacePoolState.OPENED
+
+        def close_fail() -> None:
+            raise ConnectionError("close failed")
+
+        monkeypatch.setattr(rs, "open", open_pool)
+        monkeypatch.setattr(rs.shell, "close", close_fail)
+        with pytest.raises(ConnectionError, match="close failed"):
+            with rs:
+                pass
+
     def test_psrp_runspace_host_call_no_host(self) -> None:
         wsman = WSMan("")
         rs = RunspacePool(wsman)
@@ -544,6 +598,20 @@ class TestRunspacePool:
 
         with pytest.warns(RunspacePoolWarning, match="warning msg"):
             rs._process_runspacepool_warning(msg)
+
+    def test_psrp_receive_public_key_request(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        rs = RunspacePool(WSMan(""))
+        calls: list[None] = []
+        monkeypatch.setattr(rs, "exchange_keys", lambda: calls.append(None))
+
+        # PUBLIC_KEY_REQUEST has an empty string as its data
+        msg_data = b"\x01\x00\x00\x00\x07\x00\x01\x00" + b"\x00" * 32 + b"<S />"
+        fragment = Fragment(0, 0, msg_data, start=True, end=True).pack()
+        actual = rs._parse_responses(fragment)
+
+        assert len(actual) == 1
+        assert actual[0][0] == MessageType.PUBLIC_KEY_REQUEST
+        assert len(calls) == 1
 
     def test_psrp_receive_unknown_message_type(self, caplog: pytest.LogCaptureFixture) -> None:
         wsman = WSMan("")
@@ -1111,6 +1179,110 @@ end {
             == "Cannot 'close a PowerShell pipeline' on the current "
             + "state 'Running', expecting state(s): 'Completed, Stopped, Failed'"
         )
+
+    @pytest.mark.parametrize(
+        "method, arg, expected",
+        [
+            ("add_script", "1", "add a script to a PowerShell pipeline"),
+            ("add_cmdlet", "Get-Item", "add a cmdlet to a PowerShell pipeline"),
+            ("merge_all", "output", "merge PowerShell pipeline streams"),
+            ("merge_debug", "output", "merge PowerShell pipeline streams"),
+        ],
+    )
+    def test_command_before_pool_opened(self, method: str, arg: str, expected: str) -> None:
+        ps = PowerShell(RunspacePool(WSMan("")))
+        # add_command takes an already built Command so it doesn't need the
+        # protocol version, the merge methods need a command to act on.
+        ps.add_command(Command("Get-Item"))
+        with pytest.raises(InvalidRunspacePoolStateError) as err:
+            getattr(ps, method)(arg)
+        assert err.value.action == expected
+        assert err.value.current_state == RunspacePoolState.BEFORE_OPEN
+        assert str(err.value) == f"Cannot '{expected}' on the current state 'BeforeOpen', expecting state(s): 'Opened'"
+
+    @pytest.mark.parametrize(
+        "input_value, expected_no_input, expected_batches",
+        [
+            (None, True, []),
+            ([], True, []),
+            (0, False, [[0, "end"]]),
+            ("", False, [["", "end"]]),
+            (False, False, [[False, "end"]]),
+            ("abc", False, [["abc", "end"]]),
+            ([1, 2], False, [[1, 2, "end"]]),
+            # Any sequence is sent per entry, str and bytes are single objects
+            ((1, 2), False, [[1, 2, "end"]]),
+            ((), True, []),
+            (range(2), False, [[0, 1, "end"]]),
+            (collections.deque([1, 2]), False, [[1, 2, "end"]]),
+            (b"ab", False, [[b"ab", "end"]]),
+            (bytearray(b"ab"), False, [[bytearray(b"ab"), "end"]]),
+            ([(1, 2)], False, [[(1, 2), "end"]]),
+            # Iterators that aren't generators are read like generators
+            (iter([1, [2, 3]]), False, [[1], [2, 3, "end"]]),
+            # An empty generator still ends the input
+            (_gen(), False, [["end"]]),
+            # None mid-stream is a $null input, not the end of input
+            (_gen(1, None, 2), False, [[1], [None], [2, "end"]]),
+            ([1, None, 2], False, [[1, None, 2, "end"]]),
+            # An empty list mid-stream sends nothing for that item
+            (_gen(1, [], 2), False, [[1], [2, "end"]]),
+            (_gen((1, 2), "ab", b"cd"), False, [[1, 2], ["ab"], [b"cd", "end"]]),
+            (_gen(1, []), False, [[1], ["end"]]),
+        ],
+    )
+    def test_begin_invoke_input(
+        self,
+        input_value: t.Any,
+        expected_no_input: bool,
+        expected_batches: list[list[t.Any]],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        pool = RunspacePool(WSMan(""))
+        pool.protocol_version = "2.3"
+        ps = PowerShell(pool)
+        ps.add_script("$input")
+
+        no_input: list[bool | None] = []
+        batches: list[list[t.Any]] = []
+
+        def invoke(msg: CreatePipeline) -> None:
+            no_input.append(msg.no_input)
+            ps.state = PSInvocationState.RUNNING
+
+        def fragment_multiple(blocks: list[t.Any], rpid: str, pid: str | None = None) -> list[bytes]:
+            del rpid, pid
+            batches.append(["end" if isinstance(b, EndOfPipelineInput) else b.data for b in blocks])
+            return [b""] if blocks else []
+
+        sent: list[bytes] = []
+        monkeypatch.setattr(ps, "_invoke", invoke)
+        monkeypatch.setattr(pool._fragmenter, "fragment_multiple", fragment_multiple)
+
+        def send(stream: str, data: bytes, command_id: str | None = None) -> None:
+            del stream, command_id
+            sent.append(data)
+
+        monkeypatch.setattr(pool.shell, "send", send)
+
+        ps.begin_invoke(input_value)
+        assert no_input == [expected_no_input]
+        assert [b for b in batches if b] == expected_batches
+        assert len(sent) == len(expected_batches)
+
+    def test_exit_keeps_original_error(self) -> None:
+        ps = PowerShell(rs_pool_test())
+        with pytest.raises(ValueError, match="original"):
+            with ps:
+                # close() raises InvalidPipelineStateError while running
+                ps.state = PSInvocationState.RUNNING
+                raise ValueError("original")
+
+    def test_exit_raises_close_error_without_original(self) -> None:
+        ps = PowerShell(rs_pool_test())
+        with pytest.raises(InvalidPipelineStateError):
+            with ps:
+                ps.state = PSInvocationState.RUNNING
 
     def test_psrp_create_nested_invalid_state(self) -> None:
         ps = PowerShell(rs_pool_test())

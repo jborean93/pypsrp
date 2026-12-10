@@ -1,3 +1,4 @@
+import xml.etree.ElementTree as ET
 from collections import OrderedDict
 
 import pytest
@@ -187,6 +188,45 @@ class TestWinRS:
             assert err.value.provider_fault == "The parameter is incorrect."
             assert err.value.provider_path == "%systemroot%\\system32\\winrscmd.dll"
             assert err.value.reason == "The parameter is incorrect."
+
+    def test_winrs_receive_unrequested_stream(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        shell = WinRS(WSMan(""))
+        response = ET.fromstring(
+            '<s:Body xmlns:s="http://www.w3.org/2003/05/soap-envelope" '
+            + 'xmlns:rsp="http://schemas.microsoft.com/wbem/wsman/1/windows/shell">'
+            + "<rsp:ReceiveResponse>"
+            + '<rsp:Stream Name="stdout">b3V0</rsp:Stream>'
+            + '<rsp:Stream Name="other">b3RoZXI=</rsp:Stream>'
+            + '<rsp:Stream Name="other">IG1vcmU=</rsp:Stream>'
+            + '<rsp:CommandState State="http://schemas.microsoft.com/wbem/wsman/1/windows/shell/CommandState/Done">'
+            + "<rsp:ExitCode>0</rsp:ExitCode></rsp:CommandState>"
+            + "</rsp:ReceiveResponse></s:Body>"
+        )
+
+        def receive(*args: object, **kwargs: object) -> ET.Element:
+            del args, kwargs
+            return response
+
+        monkeypatch.setattr(shell.wsman, "receive", receive)
+        _, rc, buffer = shell.receive("stdout stderr")
+        assert rc == 0
+        assert buffer == {"stdout": b"out", "stderr": b"", "other": b"other more"}
+
+    def test_winrs_exit_keeps_original_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        shell = WinRS(WSMan(""))
+
+        def open_shell() -> None:
+            shell.opened = True
+
+        def delete_fail(*args: object, **kwargs: object) -> None:
+            del args, kwargs
+            raise ConnectionError("close failed")
+
+        monkeypatch.setattr(shell, "open", open_shell)
+        monkeypatch.setattr(shell.wsman, "delete", delete_fail)
+        with pytest.raises(ValueError, match="original"):
+            with shell:
+                raise ValueError("original")
 
 
 class TestProcess:

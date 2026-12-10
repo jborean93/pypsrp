@@ -15,6 +15,7 @@ import warnings
 import xml.etree.ElementTree as ET
 
 from pypsrp._utils import get_pwsh_script
+from pypsrp.complex_objects import PSInvocationState
 from pypsrp.exceptions import WinRMError
 from pypsrp.powershell import (
     DEFAULT_CONFIGURATION_NAME,
@@ -263,20 +264,32 @@ class Client:
             powershell = PowerShell(pool)
             powershell.add_script(script).add_argument(src).add_argument(expand_variables)
 
-            log.debug("Starting remote process to output file data")
-            powershell.invoke()
-            _handle_powershell_error(powershell, "Failed to fetch file %s" % src)
-            log.debug("Finished remote process to output file data")
-
-            expected_hash = powershell.output[-1]
-
-            temp_file, path = tempfile.mkstemp()
+            temp_fd, path = tempfile.mkstemp()
             try:
-                file_bytes = base64.b64decode(powershell.output[0])
-                os.write(temp_file, file_bytes)
-
+                # The script outputs the file as base64 chunks followed by the
+                # hash. Chunks are written out as they are received, the last
+                # output is kept back as it could be the hash.
                 sha1 = hashlib.sha1()
-                sha1.update(file_bytes)
+                with os.fdopen(temp_fd, mode="wb") as temp_file:
+
+                    def write_chunks() -> None:
+                        while len(powershell.output) > 1:
+                            file_bytes = base64.b64decode(powershell.output.pop(0))
+                            temp_file.write(file_bytes)
+                            sha1.update(file_bytes)
+
+                    log.debug("Starting remote process to output file data")
+                    powershell.begin_invoke()
+                    while powershell.state == PSInvocationState.RUNNING:
+                        powershell.poll_invoke()
+                        write_chunks()
+
+                _handle_powershell_error(powershell, "Failed to fetch file %s" % src)
+                log.debug("Finished remote process to output file data")
+
+                if not powershell.output:
+                    raise WinRMError("Failed to fetch file %s, no hash was returned" % src)
+                expected_hash = powershell.output.pop()
                 actual_hash = sha1.hexdigest()
 
                 log.debug("Remote Hash: %s, Local Hash: %s" % (expected_hash, actual_hash))
@@ -287,7 +300,6 @@ class Client:
                     )
                 shutil.copy(path, dest)
             finally:
-                os.close(temp_file)
                 os.remove(path)
 
     def close(self) -> None:
