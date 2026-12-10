@@ -4,11 +4,13 @@ import logging
 import time
 import typing as t
 import warnings
+import xml.etree.ElementTree as ET
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from pypsrp.complex_objects import (
+    ApartmentState,
     Command,
     CommandType,
     ErrorRecord,
@@ -16,6 +18,7 @@ from pypsrp.complex_objects import (
     ObjectMeta,
     ParameterMetadata,
     PSInvocationState,
+    PSThreadOptions,
     RunspacePoolState,
 )
 from pypsrp.exceptions import (
@@ -633,6 +636,106 @@ class TestRunspacePool:
         assert str(actual[0][1].data) == "error"
         assert len(caplog.messages) == 1
         assert caplog.messages[0] == "Unsupported message type '266245' received"
+
+    @pytest.mark.parametrize("wsman_conn", [[True, "test_psrp_get_available_runspaces_keeps_max"]], indirect=True)
+    def test_psrp_get_available_runspaces_keeps_max(self, wsman_conn: WSMan) -> None:
+        # Only one pipeline is run at a time as the recorded responses mock
+        # every pipeline id to the same value.
+        with RunspacePool(wsman_conn, max_runspaces=5) as pool:
+            ps = PowerShell(pool)
+            ps.add_script("Start-Sleep -Seconds 2")
+            ps.begin_invoke()
+
+            assert pool.get_available_runspaces() == 4
+            assert pool.max_runspaces == 5
+
+            ps.end_invoke()
+
+    @pytest.mark.parametrize("wsman_conn", [[True, "test_psrp_open_large_application_arguments"]], indirect=True)
+    def test_psrp_open_large_application_arguments(self, wsman_conn: WSMan) -> None:
+        # A small envelope keeps the recorded messages small while still
+        # needing multiple fragments that do not fit in the creationXml. The
+        # payload size is set explicitly as the calculated one depends on the
+        # transport, the fragments must be the same as the recorded ones.
+        wsman_conn.update_max_payload_size(32768)
+        wsman_conn.max_payload_size = 20000
+        big = "a" * 50000
+
+        pool = RunspacePool(wsman_conn)
+        pool.open(application_arguments={"big": big, "small": "value"})
+        try:
+            ps = PowerShell(pool)
+            ps.add_script("$a = $PSSenderInfo.ApplicationArguments; $a.big.Length; $a.small")
+            actual = ps.invoke()
+        finally:
+            pool.close()
+
+        assert actual == [50000, "value"]
+
+    @pytest.mark.parametrize(
+        "wsman_conn",
+        [[True, "test_psrp_apartment_state_sta"]],
+        indirect=True,
+    )
+    def test_psrp_apartment_state_sta(self, wsman_conn: WSMan) -> None:
+        # The server only honours the requested apartment state when the pool
+        # uses a new thread for each invocation.
+        with RunspacePool(
+            wsman_conn, apartment_state=ApartmentState.MTA, thread_options=PSThreadOptions.USE_NEW_THREAD
+        ) as pool:
+            actual = {}
+            for name, state in [("sta", ApartmentState.STA), ("mta", ApartmentState.MTA), ("pool", None)]:
+                ps = PowerShell(pool)
+                ps.add_script("[Threading.Thread]::CurrentThread.GetApartmentState().ToString()")
+                actual[name] = ps.invoke(apartment_state=state)
+
+        assert actual == {"sta": ["STA"], "mta": ["MTA"], "pool": ["MTA"]}
+
+    def test_psrp_open_remaining_fragments_send_fault(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        rs = RunspacePool(WSMan(""))
+
+        def fragment_multiple(blocks: list[t.Any], rpid: str, pid: str | None = None) -> list[bytes]:
+            del blocks, rpid, pid
+            return [b"first", b"second"]
+
+        def shell_open(options: t.Any, open_content: ET.Element) -> None:
+            del options, open_content
+
+        def send(stream: str, data: bytes, timeout: int | None = None) -> None:
+            del stream, data, timeout
+            raise WSManFaultError(1234, "host", "reason", None, None, None)
+
+        receive_count = 0
+
+        def receive(id: str | None = None, timeout: int | None = None) -> list[t.Any]:
+            del id, timeout
+            nonlocal receive_count
+            receive_count += 1
+            # Fail rather than loop forever if open() keeps receiving instead
+            # of raising the Send fault.
+            assert receive_count == 1, "open() continued after the Send fault"
+            return [(MessageType.SESSION_CAPABILITY, None)]
+
+        monkeypatch.setattr(rs._fragmenter, "fragment_multiple", fragment_multiple)
+        monkeypatch.setattr(rs.shell, "open", shell_open)
+        monkeypatch.setattr(rs.shell, "send", send)
+        monkeypatch.setattr(rs, "_receive", receive)
+
+        with pytest.raises(WSManFaultError):
+            rs.open()
+
+    @pytest.mark.parametrize(
+        "wsman_conn",
+        # A read timeout cannot be reliably created on a real host, so it uses
+        # pre-built responses.
+        [[False, "test_psrp_is_alive_read_timeout"]],
+        indirect=True,
+    )
+    def test_psrp_is_alive_read_timeout(self, wsman_conn: WSMan) -> None:
+        with RunspacePool(wsman_conn, idle_timeout=60) as pool:
+            assert pool.is_alive(timeout=5) is True
+            assert pool.is_alive(timeout=5) is False
+            assert pool.state == RunspacePoolState.CLOSED
 
 
 class TestPSRPScenarios:
