@@ -572,6 +572,16 @@ class WSMan:
         envelope_size = len(envelope) + 256
         max_bytes_size = max_envelope_size - envelope_size
 
+        # The server limits the size of the HTTP body, so when message
+        # encryption is used the wrapped message must fit in the envelope
+        # size. CredSSP wraps each 16KiB chunk separately, which adds a lot
+        # more overhead than the other protocols.
+        if getattr(self.transport, "wrap_required", False):
+            protocol = WinRMEncryption.KERBEROS  # Longest non-CredSSP protocol name, used as an upper bound.
+            if getattr(self.transport, "auth", None) == "credssp":
+                protocol = WinRMEncryption.CREDSSP
+            max_bytes_size -= WinRMEncryption.max_overhead(protocol, max_envelope_size)
+
         # Data is sent as Base64 encoded which inflates the size, we need to
         # calculate how large that can be
         base64_size = int(max_bytes_size / 4 * 3)

@@ -854,7 +854,7 @@ class RunspacePool:
         # default, update the envelope size to 500KiB
         if version_equal_or_newer(msg.protocol_version or "", "2.2") and self.connection.max_envelope_size == 153600:
             self.connection.update_max_payload_size(512000)
-            self._fragmenter.max_size = self.connection.max_payload_size
+            self._fragmenter.max_size = self.connection.max_payload_size - _FRAGMENT_HEADER.size
 
     def _process_runspacepool_init_data(
         self,
@@ -1663,7 +1663,7 @@ class Fragmenter:
     ) -> None:
         self.incoming_buffer: dict[int, _IncomingBuffer] = {}
         self.outgoing_counter = 1
-        self.max_size = max_size - 21  # take away the fragment header size
+        self.max_size = max_size - _FRAGMENT_HEADER.size
         self.serializer = serializer
 
     def fragment(

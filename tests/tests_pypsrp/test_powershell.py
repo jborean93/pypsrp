@@ -30,6 +30,7 @@ from pypsrp.messages import (
     PipelineInput,
     RunspacePoolHostCall,
     RunspacePoolStateMessage,
+    SessionCapability,
     UserEvent,
     WarningRecord,
 )
@@ -91,6 +92,18 @@ class TestRunspacePool:
         assert runspace_pool.state == RunspacePoolState.OPENED
         runspace_pool.close()
         assert runspace_pool.state == RunspacePoolState.CLOSED
+
+    def test_session_capability_fragment_size(self) -> None:
+        wsman = WSMan("")
+        runspace_pool = RunspacePool(wsman)
+        assert runspace_pool._fragmenter.max_size == wsman.max_payload_size - 21
+
+        capability = SessionCapability(protocol_version="2.3", ps_version="2.0", serialization_version="1.1.0.1")
+        message = Message(Destination.CLIENT, runspace_pool.id, None, capability, runspace_pool._serializer)
+        runspace_pool._process_session_capability(message)
+
+        assert wsman.max_envelope_size == 512000
+        assert runspace_pool._fragmenter.max_size == wsman.max_payload_size - 21
 
     @pytest.mark.parametrize("wsman_conn", [[True, "test_psrp_set_runspaces"]], indirect=True)
     def test_psrp_set_runspaces(self, wsman_conn: WSMan) -> None:
