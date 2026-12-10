@@ -6,7 +6,6 @@ from collections import OrderedDict
 import pytest
 from pytest_mock import MockerFixture
 
-from pypsrp._utils import to_unicode
 from pypsrp.client import Client
 from pypsrp.exceptions import WinRMError
 from pypsrp.powershell import PSDataStreams
@@ -43,7 +42,7 @@ class TestClient:
             assert actual.startswith("C:\\Users\\")
 
             actual_content = client.execute_cmd("powershell.exe Get-Content %s" % actual)[0].strip()
-            assert actual_content == to_unicode(test_string)
+            assert actual_content == test_string.decode()
         finally:
             client.execute_cmd("powershell Remove-Item -Path '%s'" % actual)
 
@@ -180,7 +179,7 @@ class TestClient:
             assert actual == "C:\\Users\\vagrant\\AppData\\Local\\Temp\\test_file"
 
             actual_content = client.execute_cmd("powershell.exe Get-Content %s" % actual)[0].strip()
-            assert actual_content == to_unicode(test_string)
+            assert actual_content == test_string.decode()
         finally:
             client.execute_cmd("powershell Remove-Item -Path '%s'" % actual)
 

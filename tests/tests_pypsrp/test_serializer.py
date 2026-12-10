@@ -5,7 +5,6 @@ from queue import Empty, Queue
 
 import pytest
 
-from pypsrp._utils import to_string, to_unicode
 from pypsrp.complex_objects import (
     ComplexObject,
     GenericComplexObject,
@@ -57,9 +56,8 @@ class TestSerializer:
         actual = serializer.serialize(data)
 
         assert actual is not None
-        actual_xml = to_unicode(ET.tostring(actual))
-        expected_xml = to_unicode(expected)
-        assert actual_xml == expected_xml
+        actual_xml = ET.tostring(actual).decode()
+        assert actual_xml == expected
 
         deserial_actual = serializer.deserialize(actual)
         if isinstance(data, TaggedValue):
@@ -71,9 +69,8 @@ class TestSerializer:
         expected = "<BA>YWJj</BA>"
         actual = serialzier.serialize(b"abc")
         assert actual is not None
-        actual_xml = to_unicode(ET.tostring(actual))
-        expected_xml = to_unicode(expected)
-        assert actual_xml == expected_xml
+        actual_xml = ET.tostring(actual).decode()
+        assert actual_xml == expected
 
     def test_serialize_queue(self) -> None:
         serializer = Serializer()
@@ -88,7 +85,7 @@ class TestSerializer:
         )
         actual = serializer.serialize(data)
         assert actual is not None
-        actual_xml = to_string(ET.tostring(actual))
+        actual_xml = ET.tostring(actual).decode()
         assert actual_xml == expected
 
         deserial_actual = serializer.deserialize(actual)
@@ -117,7 +114,7 @@ class TestSerializer:
         actual = serializer.serialize(data, StackMeta())
 
         assert actual is not None
-        actual_xml = to_string(ET.tostring(actual))
+        actual_xml = ET.tostring(actual).decode()
         assert actual_xml == expected
 
         deserial_actual = serializer.deserialize(actual)
@@ -138,7 +135,7 @@ class TestSerializer:
         actual = serializer.serialize(data)
 
         assert actual is not None
-        actual_xml = to_string(ET.tostring(actual))
+        actual_xml = ET.tostring(actual).decode()
         assert actual_xml == expected
 
         deserial_actual = serializer.deserialize(actual)
@@ -159,7 +156,7 @@ class TestSerializer:
         actual = serializer.serialize(data, ListMeta("IE"))
 
         assert actual is not None
-        actual_xml = to_string(ET.tostring(actual))
+        actual_xml = ET.tostring(actual).decode()
         assert actual_xml == expected
 
     def test_serialize_secure_string_no_cipher(self) -> None:
@@ -181,7 +178,7 @@ class TestSerializer:
         obj.extended_properties["key"] = "value"
         actual = serializer.serialize(obj)
         assert actual is not None
-        actual_xml = to_string(ET.tostring(actual))
+        actual_xml = ET.tostring(actual).decode()
         assert actual_xml == expected
 
     def test_serialize_dynamic_complex(self) -> None:
@@ -204,7 +201,7 @@ class TestSerializer:
         actual = serializer.serialize(obj)
 
         assert actual is not None
-        actual_xml = to_string(ET.tostring(actual))
+        actual_xml = ET.tostring(actual).decode()
         assert actual_xml == expected
 
     def test_deserialize_obj_no_types(self) -> None:
@@ -326,7 +323,7 @@ class TestSerializer:
         )
         actual = serializer.serialize(obj)
         assert actual is not None
-        actual_xml = to_string(ET.tostring(actual))
+        actual_xml = ET.tostring(actual).decode()
         assert_xml_diff(actual_xml, expected)
 
     def test_deserialize_circular_reference(self) -> None:

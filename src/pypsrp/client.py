@@ -14,7 +14,7 @@ import typing as t
 import warnings
 import xml.etree.ElementTree as ET
 
-from pypsrp._utils import get_pwsh_script, to_bytes, to_unicode
+from pypsrp._utils import get_pwsh_script
 from pypsrp.exceptions import WinRMError
 from pypsrp.powershell import (
     DEFAULT_CONFIGURATION_NAME,
@@ -103,19 +103,19 @@ class Client:
                     sha1.update(data)
                     b64_data = base64.b64encode(data)
 
-                    result = [to_unicode(b64_data)]
+                    result = [b64_data.decode()]
                     if offset == total_size:
-                        result.append(to_unicode(base64.b64encode(to_bytes(sha1.hexdigest()))))
+                        result.append(base64.b64encode(sha1.hexdigest().encode()).decode())
 
                     yield result
 
                 # the file was empty, return empty buffer
                 if offset == 0:
-                    yield ["", to_unicode(base64.b64encode(to_bytes(sha1.hexdigest())))]
+                    yield ["", base64.b64encode(sha1.hexdigest().encode()).decode()]
 
         if expand_variables:
             src = os.path.expanduser(os.path.expandvars(src))
-        b_src = to_bytes(src)
+        b_src = src.encode()
         src_size = os.path.getsize(b_src)
         log.info("Copying '%s' to '%s' with a total size of %d" % (src, dest, src_size))
 
@@ -138,7 +138,7 @@ class Client:
         for warning in powershell.streams.warning:
             warnings.warn(str(warning))
 
-        output_file = to_unicode(powershell.output[-1]).strip()
+        output_file = str(powershell.output[-1]).strip()
         log.info("Completed file transfer of '%s' to '%s'" % (src, output_file))
         return output_file
 
@@ -176,7 +176,7 @@ class Client:
             process.signal(SignalCode.CTRL_C)
 
         rc = process.rc if process.rc is not None else -1
-        return to_unicode(process.stdout, encoding), to_unicode(process.stderr, encoding), rc
+        return process.stdout.decode(encoding), process.stderr.decode(encoding), rc
 
     def execute_ps(
         self,
@@ -305,7 +305,7 @@ class Client:
         :param clixml: The clixml to parse
         :return: A unicode code string of the decoded output
         """
-        output = to_unicode(clixml)
+        output = clixml
         if output.startswith("#< CLIXML"):
             # Strip off the '#< CLIXML\r\n' by finding the 2nd index of '<'
             output = output[clixml.index("<", 2) :]

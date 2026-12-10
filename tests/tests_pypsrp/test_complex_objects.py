@@ -2,7 +2,6 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from pypsrp._utils import to_unicode
 from pypsrp.complex_objects import (
     Array,
     BufferCell,
@@ -26,10 +25,10 @@ from pypsrp.serializer import Serializer
 from . import assert_xml_diff
 
 
-def normalise_xml(xml_string: str | bytes) -> str:
-    xml = "".join([line.lstrip() for line in to_unicode(xml_string).splitlines()])
+def normalise_xml(xml_string: str) -> str:
+    xml = "".join([line.lstrip() for line in xml_string.splitlines()])
     xml = ET.fromstring(xml)
-    return to_unicode(ET.tostring(xml))
+    return ET.tostring(xml).decode()
 
 
 class TestEnum:
@@ -221,7 +220,7 @@ class TestHostInfo:
         actual = serializer.serialize(host_info)
 
         assert actual is not None
-        actual_xml = normalise_xml(ET.tostring(actual))
+        actual_xml = normalise_xml(ET.tostring(actual).decode())
         assert_xml_diff(actual_xml, expected_xml)
 
 
@@ -602,7 +601,7 @@ class TestPipeline:
         actual = serializer.serialize(pipeline)
 
         assert actual is not None
-        actual_xml = normalise_xml(ET.tostring(actual))
+        actual_xml = normalise_xml(ET.tostring(actual).decode())
         assert_xml_diff(actual_xml, expected_xml)
 
     def test_create_pipeline_multiple(self) -> None:
@@ -641,7 +640,7 @@ class TestPipeline:
         actual = serializer.serialize(pipeline)
 
         assert actual is not None
-        actual_xml = normalise_xml(ET.tostring(actual))
+        actual_xml = normalise_xml(ET.tostring(actual).decode())
         assert_xml_diff(actual_xml, expected_xml)
 
     def test_parse_pipeline_single(self) -> None:
@@ -811,7 +810,7 @@ class TestBufferCell:
         expected_xml = normalise_xml(self.BUFFER_CELL)
         actual = serializer.serialize(buffer_cell)
         assert actual is not None
-        actual_xml = normalise_xml(ET.tostring(actual))
+        actual_xml = normalise_xml(ET.tostring(actual).decode())
 
         assert_xml_diff(actual_xml, expected_xml)
 
@@ -956,7 +955,7 @@ class TestArray:
         expected_xml = normalise_xml(self.SINGLE_ARRAY)
         actual = serializer.serialize(array)
         assert actual is not None
-        actual_xml = normalise_xml(ET.tostring(actual))
+        actual_xml = normalise_xml(ET.tostring(actual).decode())
 
         assert_xml_diff(actual_xml, expected_xml)
 
@@ -964,7 +963,7 @@ class TestArray:
         expected_xml = normalise_xml(self.SINGLE_ARRAY2)
         actual = serializer.serialize(array)
         assert actual is not None
-        actual_xml = normalise_xml(ET.tostring(actual))
+        actual_xml = normalise_xml(ET.tostring(actual).decode())
 
         assert_xml_diff(actual_xml, expected_xml)
 
@@ -984,7 +983,7 @@ class TestArray:
         expected_xml = normalise_xml(self.TWO_ARRAY)
         actual = serializer.serialize(array)
         assert actual is not None
-        actual_xml = normalise_xml(ET.tostring(actual))
+        actual_xml = normalise_xml(ET.tostring(actual).decode())
 
         assert_xml_diff(actual_xml, expected_xml)
 
@@ -1009,7 +1008,7 @@ class TestArray:
         expected_xml = normalise_xml(self.THREE_ARRAY)
         actual = serializer.serialize(array)
         assert actual is not None
-        actual_xml = normalise_xml(ET.tostring(actual))
+        actual_xml = normalise_xml(ET.tostring(actual).decode())
 
         assert_xml_diff(actual_xml, expected_xml)
 

@@ -14,7 +14,6 @@ from queue import Empty, Queue
 
 from cryptography.hazmat.primitives.padding import PKCS7
 
-from pypsrp._utils import to_bytes, to_string, to_unicode
 from pypsrp.complex_objects import (
     ApartmentState,
     Color,
@@ -141,7 +140,7 @@ class Serializer:
             "Sg": lambda m, d: str(d),
             "Db": lambda m, d: str(d),
             "D": lambda m, d: str(d),
-            "BA": lambda m, d: to_string(base64.b64encode(d)),
+            "BA": lambda m, d: base64.b64encode(d).decode(),
             "G": lambda m, d: str(d),
             "URI": lambda m, d: self._serialize_string(d),
             "Version": lambda m, d: str(d),
@@ -198,7 +197,7 @@ class Serializer:
                 return element_string
         else:
             xml_string = ET.tostring(element, encoding="utf-8", method="xml")
-            element_string = to_string(xml_string)
+            element_string = xml_string.decode()
 
         metadata = metadata or ObjectMeta()
         if metadata.tag == "*":
@@ -588,19 +587,17 @@ class Serializer:
 
         def rplcr(matchobj: re.Match[str]) -> str:
             surrogate_char = matchobj.group(0)
-            byte_char = to_bytes(surrogate_char, encoding="utf-16-be")
-            hex_char = to_unicode(binascii.hexlify(byte_char)).upper()
+            byte_char = surrogate_char.encode("utf-16-be")
+            hex_char = binascii.hexlify(byte_char).decode().upper()
             hex_split = [hex_char[i : i + 4] for i in range(0, len(hex_char), 4)]
 
             return "".join(["_x%s_" % i for i in hex_split])
 
         # before running the translation we need to make sure _ before x is
         # encoded, normally _ isn't encoded except when preceding x
-        string_value = to_unicode(value)
-
         # The MS-PSRP docs don't state this but the _x0000_ matcher is case insensitive so we need to make sure we
         # escape _X as well as _x.
-        string_value = re.sub("(?i)_(x)", "_x005F_\\1", string_value)
+        string_value = re.sub("(?i)_(x)", "_x005F_\\1", value)
         string_value = re.sub(self._serial_str, rplcr, string_value)
 
         return string_value
@@ -613,18 +610,15 @@ class Serializer:
             raise SerializationError("Cannot generate secure string as cipher is not initialised")
 
         # convert the string to a UTF-16 byte string as that is what is
-        # expected in Windows. If a byte string (native string in Python 2) was
-        # passed in, the sender must make sure it is a valid UTF-16
-        # representation and not UTF-8 or else the server will fail to decrypt
-        # the secure string in most cases
-        string_bytes = to_bytes(value, encoding="utf-16-le")
+        # expected in Windows.
+        string_bytes = value.encode("utf-16-le")
 
         padder = PKCS7(self.cipher.algorithm.block_size).padder()
         padded_data = padder.update(string_bytes) + padder.finalize()
 
         encryptor = self.cipher.encryptor()
         ss_value = encryptor.update(padded_data) + encryptor.finalize()
-        ss_string = to_string(base64.b64encode(ss_value))
+        ss_string = base64.b64encode(ss_value).decode()
 
         return ss_string
 
@@ -792,15 +786,13 @@ class Serializer:
             # unicode (from utf-16-be) == u"000A"
             # returns b"\x00\x0A"
             match_hex = matchobj.group(1)
-            hex_string = to_unicode(match_hex, encoding="utf-16-be")
+            hex_string = match_hex.decode("utf-16-be")
             return binascii.unhexlify(hex_string)
 
-        # need to ensure we start with a unicode representation of the string
-        # so that we can get the actual UTF-16 bytes value from that string
-        unicode_value = to_unicode(value)
-        unicode_bytes = to_bytes(unicode_value, encoding="utf-16-be")
+        # get the actual UTF-16 bytes value from the string
+        unicode_bytes = value.encode("utf-16-be")
         bytes_value = re.sub(self._deserial_str, rplcr, unicode_bytes)
-        return to_unicode(bytes_value, encoding="utf-16-be")
+        return bytes_value.decode("utf-16-be")
 
     def _deserialize_secure_string(self, value: ET.Element) -> ET.Element | str:
         if self.cipher is None:
@@ -814,7 +806,7 @@ class Serializer:
 
         unpadder = PKCS7(self.cipher.algorithm.block_size).unpadder()
         unpadded_bytes = unpadder.update(decrypted_bytes) + unpadder.finalize()
-        decrypted_string = to_unicode(unpadded_bytes, "utf-16-le")
+        decrypted_string = unpadded_bytes.decode("utf-16-le")
 
         return decrypted_string
 

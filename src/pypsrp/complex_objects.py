@@ -4,7 +4,7 @@
 import typing as t
 from copy import deepcopy
 
-from pypsrp._utils import to_string, version_equal_or_newer
+from pypsrp._utils import version_equal_or_newer
 
 
 class ObjectMeta:
@@ -105,7 +105,7 @@ class ComplexObject:
         self._xml: str | None = None  # only populated on deserialization
 
     def __str__(self) -> str:
-        return to_string(self._to_string)
+        return str(self._to_string)
 
 
 class GenericComplexObject(ComplexObject):
@@ -118,7 +118,7 @@ class GenericComplexObject(ComplexObject):
         self.types: list[str] = []
 
     def __str__(self) -> str:
-        return to_string(self.to_string)
+        return str(self.to_string)
 
 
 class Enum(ComplexObject):
