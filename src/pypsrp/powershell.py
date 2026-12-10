@@ -1647,8 +1647,11 @@ class PSDataStreams:
         self.warning: list[WarningRecord] = []
 
 
+_FRAGMENT_HEADER = struct.Struct(">QQBI")
+
+
 class _IncomingBuffer(t.TypedDict):
-    data: bytes
+    data: list[bytes]
     id: int
 
 
@@ -1727,11 +1730,13 @@ class Fragmenter:
         data: bytes,
     ) -> list[Message]:
         fragments: list[bytes] = []
-        while data != b"":
-            frag, data = Fragment.unpack(data)
+        offset = 0
+        data_len = len(data)
+        while offset < data_len:
+            frag, offset = Fragment._unpack_from(data, offset)
             incoming_buffer = self.incoming_buffer.get(frag.object_id)
             if incoming_buffer is None:
-                incoming_buffer = _IncomingBuffer(data=b"", id=0)
+                incoming_buffer = _IncomingBuffer(data=[], id=0)
                 self.incoming_buffer[frag.object_id] = incoming_buffer
 
             if frag.fragment_id != incoming_buffer["id"]:
@@ -1743,13 +1748,14 @@ class Fragmenter:
                 fragments.append(frag.data)
                 del self.incoming_buffer[frag.object_id]
             elif frag.start:
-                incoming_buffer["data"] = frag.data
+                incoming_buffer["data"] = [frag.data]
                 incoming_buffer["id"] += 1
             elif frag.end:
-                fragments.append(incoming_buffer["data"] + frag.data)
+                incoming_buffer["data"].append(frag.data)
+                fragments.append(b"".join(incoming_buffer["data"]))
                 del self.incoming_buffer[frag.object_id]
             else:
-                incoming_buffer["data"] += frag.data
+                incoming_buffer["data"].append(frag.data)
                 incoming_buffer["id"] += 1
 
         messages = [Message.unpack(fragment, self.serializer) for fragment in fragments]
@@ -1797,15 +1803,22 @@ class Fragment:
 
     @staticmethod
     def unpack(data: bytes) -> tuple[Fragment, bytes]:
-        object_id = struct.unpack(">Q", data[0:8])[0]
-        fragment_id = struct.unpack(">Q", data[8:16])[0]
+        fragment, offset = Fragment._unpack_from(data)
+        return fragment, data[offset:]
 
-        start_end_byte = struct.unpack("B", data[16:17])[0]
+    @staticmethod
+    def _unpack_from(data: bytes, offset: int = 0) -> tuple[Fragment, int]:
+        """Unpack a fragment from data starting at offset.
+
+        Returns the fragment and the offset of the byte after the fragment.
+        Unlike unpack(), the remaining data is not copied, so this is
+        preferred when walking a buffer containing many fragments.
+        """
+        object_id, fragment_id, start_end_byte, length = _FRAGMENT_HEADER.unpack_from(data, offset)
         start = start_end_byte & 0x1 == 0x1
         end = start_end_byte & 0x2 == 0x2
 
-        length = struct.unpack(">I", data[17:21])[0]
-        fragment_data = data[21 : length + 21]
-
-        fragment = Fragment(object_id, fragment_id, fragment_data, start, end)
-        return fragment, data[21 + length :]
+        data_start = offset + _FRAGMENT_HEADER.size
+        data_end = data_start + length
+        fragment = Fragment(object_id, fragment_id, data[data_start:data_end], start, end)
+        return fragment, data_end
