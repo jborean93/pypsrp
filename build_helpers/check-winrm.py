@@ -1,11 +1,10 @@
 import os
 import time
-import typing
 
 from pypsrp.client import Client
 
 
-def test_winrm() -> typing.Tuple[str, str, int]:
+def test_winrm() -> tuple[str, str, int]:
     server = os.environ["PYPSRP_SERVER"]
     username = os.environ["PYPSRP_USERNAME"]
     password = os.environ["PYPSRP_PASSWORD"]

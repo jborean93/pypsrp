@@ -78,9 +78,9 @@ lib::sanity::run() {
         echo "::group::Running Sanity Checks"
     fi
 
-    uv run --no-sync black . --check
-    uv run --no-sync isort . --check-only
-    uv run --no-sync mypy .
+    uv run --no-sync ruff check .
+    uv run --no-sync ruff format . --check
+    uv run --no-sync basedpyright --warnings
 
     if [ x"${GITHUB_ACTIONS}" = "xtrue" ]; then
         echo "::endgroup::"

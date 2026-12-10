@@ -13,7 +13,7 @@ def _setup_logging(logger: logging.Logger) -> None:
 
     if log_path is not None and os.path.exists(log_path):  # pragma: no cover
         # log log config from JSON file
-        with open(log_path, "rt") as f:
+        with open(log_path) as f:
             config = json.load(f)
 
         logging.config.dictConfig(config)

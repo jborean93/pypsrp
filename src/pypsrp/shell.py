@@ -6,7 +6,6 @@ from __future__ import annotations
 import base64
 import logging
 import types
-import typing
 import xml.etree.ElementTree as ET
 
 from pypsrp.exceptions import WSManFaultError
@@ -15,13 +14,13 @@ from pypsrp.wsman import NAMESPACES, OptionSet, SelectorSet, WSMan
 log = logging.getLogger(__name__)
 
 
-class CommandState(object):
+class CommandState:
     DONE = "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/CommandState/Done"
     PENDING = "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/CommandState/Pending"
     RUNNING = "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/CommandState/Running"
 
 
-class SignalCode(object):
+class SignalCode:
     """
     [MS-WSMV] 2.2.4.38 Signal - Code
     https://msdn.microsoft.com/en-us/library/cc251558.aspx
@@ -35,21 +34,21 @@ class SignalCode(object):
     PS_CTRL_C = "powershell/signal/ctrl_c"
 
 
-class WinRS(object):
+class WinRS:
     def __init__(
         self,
         wsman: WSMan,
         resource_uri: str = "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/cmd",
-        id: typing.Optional[str] = None,
+        id: str | None = None,
         input_streams: str = "stdin",
         output_streams: str = "stdout stderr",
-        codepage: typing.Optional[int] = None,
-        environment: typing.Optional[typing.Dict[str, str]] = None,
-        idle_time_out: typing.Optional[int] = None,
-        lifetime: typing.Optional[int] = None,
-        name: typing.Optional[str] = None,
-        no_profile: typing.Optional[bool] = None,
-        working_directory: typing.Optional[str] = None,
+        codepage: int | None = None,
+        environment: dict[str, str] | None = None,
+        idle_time_out: int | None = None,
+        lifetime: int | None = None,
+        name: str | None = None,
+        no_profile: bool | None = None,
+        working_directory: str | None = None,
     ) -> None:
         """
         A WinRS shell instance. This is used by Process to spawn a new command/
@@ -91,18 +90,18 @@ class WinRS(object):
         self.shell_run_time = None
         self.shell_inactivity = None
 
-        self._selector_set: typing.Optional[SelectorSet] = None
+        self._selector_set: SelectorSet | None = None
         # TODO: should I store a process table like a RunspacePool
 
-    def __enter__(self) -> "WinRS":
+    def __enter__(self) -> WinRS:
         self.open()
         return self
 
     def __exit__(
         self,
-        exc_type: typing.Optional[typing.Type[BaseException]],
-        value: typing.Optional[BaseException],
-        traceback: typing.Optional[types.TracebackType],
+        exc_type: type[BaseException] | None,
+        value: BaseException | None,
+        traceback: types.TracebackType | None,
     ) -> None:
         self.close()
 
@@ -119,9 +118,9 @@ class WinRS(object):
     def command(
         self,
         executable: str,
-        arguments: typing.Optional[typing.List[str]],
+        arguments: list[str] | None,
         no_shell: bool = False,
-        command_id: typing.Optional[str] = None,
+        command_id: str | None = None,
     ) -> ET.Element:
         """
         Send a command message to the Shell. Process should really be used
@@ -154,9 +153,9 @@ class WinRS(object):
 
     def open(
         self,
-        base_options: typing.Optional[OptionSet] = None,
-        open_content: typing.Optional[ET.Element] = None,
-    ) -> typing.Optional[ET.Element]:
+        base_options: OptionSet | None = None,
+        open_content: ET.Element | None = None,
+    ) -> ET.Element | None:
         """
         Send an open message to the WSMan host
 
@@ -213,9 +212,9 @@ class WinRS(object):
     def receive(
         self,
         stream: str = "stdout stderr",
-        command_id: typing.Optional[str] = None,
-        timeout: typing.Optional[int] = None,
-    ) -> typing.Tuple[str, typing.Optional[int], typing.Dict[str, bytes]]:
+        command_id: str | None = None,
+        timeout: int | None = None,
+    ) -> tuple[str, int | None, dict[str, bytes]]:
         """
         Send a receive message to the WSMan host
 
@@ -256,7 +255,7 @@ class WinRS(object):
         if rc_et is not None:
             rc = int(rc_et.text or "0")
 
-        buffer = {}
+        buffer: dict[str, bytes] = {}
         for stream_name in stream.split():
             buffer[stream_name] = b""
         streams = response.findall("rsp:ReceiveResponse/rsp:Stream", namespaces=NAMESPACES)
@@ -274,8 +273,8 @@ class WinRS(object):
         self,
         stream: str,
         data: bytes,
-        command_id: typing.Optional[str] = None,
-        end: typing.Optional[bool] = None,
+        command_id: str | None = None,
+        end: bool | None = None,
     ) -> ET.Element:
         """
         Send the input data to the shell or command (if command_id is set)
@@ -344,7 +343,7 @@ class WinRS(object):
             timeout=timeout,
         )
 
-        state = {}
+        state: dict[str, str | None] = {}
         shell_items = resp.find("rsp:Shell", namespaces=NAMESPACES)
         if shell_items is not None:
             for child in shell_items:
@@ -380,13 +379,13 @@ class WinRS(object):
                 self._selector_set.add_option(selector.attrib["Name"], selector.text or "")
 
 
-class Process(object):
+class Process:
     def __init__(
         self,
         shell: WinRS,
         executable: str,
-        arguments: typing.Optional[typing.List[str]] = None,
-        id: typing.Optional[str] = None,
+        arguments: list[str] | None = None,
+        id: str | None = None,
         no_shell: bool = False,
     ) -> None:
         """
@@ -409,7 +408,7 @@ class Process(object):
         self.executable = executable
         self.arguments = arguments
         self.state = CommandState.PENDING
-        self.rc: typing.Optional[int] = None
+        self.rc: int | None = None
         self.stdout = b""
         self.stderr = b""
 
@@ -437,7 +436,7 @@ class Process(object):
         self.begin_invoke()
         self.end_invoke()
 
-    def poll_invoke(self, timeout: typing.Optional[int] = None) -> None:
+    def poll_invoke(self, timeout: int | None = None) -> None:
         """
         Poll the running process to update the output buffer and the status.
 

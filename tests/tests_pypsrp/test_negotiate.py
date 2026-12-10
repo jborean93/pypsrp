@@ -4,49 +4,49 @@ import warnings
 
 import pytest
 import requests
+from pytest_mock import MockerFixture
 from urllib3.response import HTTPResponse
 
 from pypsrp.exceptions import AuthenticationError
 from pypsrp.negotiate import HTTPNegotiateAuth
 
 
-class TestTokenHelpers(object):
-    def test_auth_supported(self):
+class TestTokenHelpers:
+    def test_auth_supported(self) -> None:
         response = requests.Response()
         response.headers["www-authenticate"] = "Negotiate"
         HTTPNegotiateAuth._check_auth_supported(response, "Negotiate")
 
-    def test_auth_supported_multiple(self):
+    def test_auth_supported_multiple(self) -> None:
         response = requests.Response()
         response.headers["www-authenticate"] = "Negotiate, CredSSP, Basic Realm='WSMan'"
         HTTPNegotiateAuth._check_auth_supported(response, "Negotiate")
 
-    def test_auth_not_supported(self):
+    def test_auth_not_supported(self) -> None:
         response = requests.Response()
         response.headers["www-authenticate"] = "CredSSP"
 
         expected = (
-            "The server did not response with one of the following authentication methods Negotiate - "
-            "actual: 'CredSSP'"
+            "The server did not response with one of the following authentication methods Negotiate - actual: 'CredSSP'"
         )
         with pytest.raises(AuthenticationError, match=re.escape(expected)):
             HTTPNegotiateAuth._check_auth_supported(response, ["Negotiate"])
 
-    def test_auth_not_supported_no_header(self):
+    def test_auth_not_supported_no_header(self) -> None:
         response = requests.Response()
 
         expected = "The server did not response with one of the following authentication methods Negotiate - actual: ''"
         with pytest.raises(AuthenticationError, match=re.escape(expected)):
             HTTPNegotiateAuth._check_auth_supported(response, ["Negotiate"])
 
-    def test_set_auth_token(self):
+    def test_set_auth_token(self) -> None:
         request = requests.Request("GET", "")
         expected = b"Negotiate YWJj"
-        HTTPNegotiateAuth._set_auth_token(request, b"abc", "Negotiate")
+        HTTPNegotiateAuth._set_auth_token(request, b"abc", "Negotiate")  # pyright: ignore[reportArgumentType]
         actual = request.headers["Authorization"]
         assert actual == expected
 
-    def test_get_auth_token_present(self):
+    def test_get_auth_token_present(self) -> None:
         auth = HTTPNegotiateAuth()
         response = requests.Response()
         response.headers["www-authenticate"] = "Negotiate YWJj"
@@ -54,7 +54,7 @@ class TestTokenHelpers(object):
         actual = HTTPNegotiateAuth._get_auth_token(response, auth._regex)
         assert actual == expected
 
-    def test_get_auth_token_no_header(self):
+    def test_get_auth_token_no_header(self) -> None:
         auth = HTTPNegotiateAuth()
         response = requests.Response()
         expected = None
@@ -62,7 +62,7 @@ class TestTokenHelpers(object):
         assert actual == expected
 
     @pytest.mark.parametrize("header", ["Kerberos", "Negotiate", "NTLM"])
-    def test_get_auth_token_kerberos_auth(self, header):
+    def test_get_auth_token_kerberos_auth(self, header: str) -> None:
         auth = HTTPNegotiateAuth()
         response = requests.Response()
         response.headers["www-authenticate"] = "%s YWJj" % header
@@ -70,7 +70,7 @@ class TestTokenHelpers(object):
         actual = HTTPNegotiateAuth._get_auth_token(response, auth._regex)
         assert actual == expected
 
-    def test_get_auth_token_different_auth(self):
+    def test_get_auth_token_different_auth(self) -> None:
         auth = HTTPNegotiateAuth()
         response = requests.Response()
         response.headers["www-authenticate"] = "Fake YWJj"
@@ -79,8 +79,8 @@ class TestTokenHelpers(object):
         assert actual == expected
 
 
-class TestCertificateHash(object):
-    def test_rsa_md5(self):
+class TestCertificateHash:
+    def test_rsa_md5(self) -> None:
         cert_der = (
             b"MIIDGzCCAgOgAwIBAgIQJzshhViMG5hLHIJHxa+TcTANBgkqhkiG9w0"
             b"BAQQFADAVMRMwEQYDVQQDDApTRVJWRVIyMDE2MB4XDTE3MDUzMDA4MD"
@@ -113,7 +113,7 @@ class TestCertificateHash(object):
         actual = HTTPNegotiateAuth._get_certificate_hash(cert_der)
         assert actual == expected
 
-    def test_rsa_sha1(self):
+    def test_rsa_sha1(self) -> None:
         cert_der = (
             b"MIIDGzCCAgOgAwIBAgIQJg/Mf5sR55xApJRK+kabbTANBgkqhkiG9w0"
             b"BAQUFADAVMRMwEQYDVQQDDApTRVJWRVIyMDE2MB4XDTE3MDUzMDA4MD"
@@ -146,7 +146,7 @@ class TestCertificateHash(object):
         actual = HTTPNegotiateAuth._get_certificate_hash(cert_der)
         assert actual == expected
 
-    def test_rsa_sha256(self):
+    def test_rsa_sha256(self) -> None:
         cert_der = (
             b"MIIDGzCCAgOgAwIBAgIQWkeAtqoFg6pNWF7xC4YXhTANBgkqhkiG9w0"
             b"BAQsFADAVMRMwEQYDVQQDDApTRVJWRVIyMDE2MB4XDTE3MDUyNzA5MD"
@@ -179,7 +179,7 @@ class TestCertificateHash(object):
         actual = HTTPNegotiateAuth._get_certificate_hash(cert_der)
         assert actual == expected
 
-    def test_rsa_sha384(self):
+    def test_rsa_sha384(self) -> None:
         cert_der = (
             b"MIIDGzCCAgOgAwIBAgIQEmj1prSSQYRL2zYBEjsm5jANBgkqhkiG9w0"
             b"BAQwFADAVMRMwEQYDVQQDDApTRVJWRVIyMDE2MB4XDTE3MDUzMDA4MD"
@@ -213,7 +213,7 @@ class TestCertificateHash(object):
         actual = HTTPNegotiateAuth._get_certificate_hash(cert_der)
         assert actual == expected
 
-    def test_rsa_sha512(self):
+    def test_rsa_sha512(self) -> None:
         cert_der = (
             b"MIIDGzCCAgOgAwIBAgIQUDHcKGevZohJV+TkIIYC1DANBgkqhkiG9w0"
             b"BAQ0FADAVMRMwEQYDVQQDDApTRVJWRVIyMDE2MB4XDTE3MDUzMDA4MD"
@@ -249,7 +249,7 @@ class TestCertificateHash(object):
         actual = HTTPNegotiateAuth._get_certificate_hash(cert_der)
         assert actual == expected
 
-    def test_ecdsa_sha1(self):
+    def test_ecdsa_sha1(self) -> None:
         cert_der = (
             b"MIIBjjCCATSgAwIBAgIQRCJw7nbtvJ5F8wikRmwgizAJBgcqhkjOPQQ"
             b"BMBUxEzARBgNVBAMMClNFUlZFUjIwMTYwHhcNMTcwNTMwMDgwMzE3Wh"
@@ -272,7 +272,7 @@ class TestCertificateHash(object):
         actual = HTTPNegotiateAuth._get_certificate_hash(cert_der)
         assert actual == expected
 
-    def test_ecdsa_sha256(self):
+    def test_ecdsa_sha256(self) -> None:
         cert_der = (
             b"MIIBjzCCATWgAwIBAgIQeNQTxkMgq4BF9tKogIGXUTAKBggqhkjOPQQ"
             b"DAjAVMRMwEQYDVQQDDApTRVJWRVIyMDE2MB4XDTE3MDUzMDA4MDMxN1"
@@ -295,7 +295,7 @@ class TestCertificateHash(object):
         actual = HTTPNegotiateAuth._get_certificate_hash(cert_der)
         assert actual == expected
 
-    def test_ecdsa_sha384(self):
+    def test_ecdsa_sha384(self) -> None:
         cert_der = (
             b"MIIBjzCCATWgAwIBAgIQcO3/jALdQ6BOAoaoseLSCjAKBggqhkjOPQQ"
             b"DAzAVMRMwEQYDVQQDDApTRVJWRVIyMDE2MB4XDTE3MDUzMDA4MDMxOF"
@@ -319,7 +319,7 @@ class TestCertificateHash(object):
         actual = HTTPNegotiateAuth._get_certificate_hash(cert_der)
         assert actual == expected
 
-    def test_ecdsa_sha512(self):
+    def test_ecdsa_sha512(self) -> None:
         cert_der = (
             b"MIIBjjCCATWgAwIBAgIQHVj2AGEwd6pOOSbcf0skQDAKBggqhkjOPQQ"
             b"DBDAVMRMwEQYDVQQDDApTRVJWRVIyMDE2MB4XDTE3MDUzMDA3NTUzOV"
@@ -345,7 +345,7 @@ class TestCertificateHash(object):
         actual = HTTPNegotiateAuth._get_certificate_hash(cert_der)
         assert actual == expected
 
-    def test_invalid_signature_algorithm(self):
+    def test_invalid_signature_algorithm(self) -> None:
         # Manually edited from test_ecdsa_sha512 to change the OID to
         # '1.2.840.10045.4.3.5'
         cert_der = (
@@ -374,7 +374,7 @@ class TestCertificateHash(object):
             assert actual == expected
             assert expected_warning in str(w[-1].message)
 
-    def test_get_cbt_fail_not_urllib3(self, mocker):
+    def test_get_cbt_fail_not_urllib3(self, mocker: MockerFixture) -> None:
         response = mocker.MagicMock()
 
         with warnings.catch_warnings(record=True) as w:
@@ -382,11 +382,12 @@ class TestCertificateHash(object):
             actual = HTTPNegotiateAuth._get_cbt_data(response)
             assert actual is None
             assert (
-                str(w[-1].message) == "Requests is running with a non urllib3 backend, cannot "
-                "retrieve server cert for CBT. Raw type: MagicMock"
+                str(w[-1].message)
+                == "Requests is running with a non urllib3 backend, cannot retrieve server cert for CBT. "
+                + "Raw type: MagicMock"
             )
 
-    def test_get_cbt_fail_invalid_raw_socket(self, mocker):
+    def test_get_cbt_fail_invalid_raw_socket(self, mocker: MockerFixture) -> None:
         response = mocker.MagicMock()
         response.raw = HTTPResponse()
 
@@ -397,14 +398,15 @@ class TestCertificateHash(object):
             assert actual is None
             assert expected_warning in str(w[-1].message)
 
-    def test_get_cbt_no_peer_cert(self, mocker):
+    def test_get_cbt_no_peer_cert(self, mocker: MockerFixture) -> None:
         mock_socket = mocker.MagicMock()
         mock_socket.getpeercert.side_effect = AttributeError
 
         raw_response = HTTPResponse()
-        raw_response._fp = mocker.MagicMock()
-        raw_response._fp.fp.raw._sock = mock_socket
-        raw_response._fp.fp._sock = mock_socket
+        mock_fp = mocker.MagicMock()
+        raw_response._fp = mock_fp
+        mock_fp.fp.raw._sock = mock_socket
+        mock_fp.fp._sock = mock_socket
 
         response = mocker.MagicMock()
         response.raw = raw_response
@@ -412,7 +414,7 @@ class TestCertificateHash(object):
         actual = HTTPNegotiateAuth._get_cbt_data(response)
         assert actual is None
 
-    def test_get_cbt_with_peer_cert(self, mocker):
+    def test_get_cbt_with_peer_cert(self, mocker: MockerFixture) -> None:
         cert_der = (
             b"MIIDGzCCAgOgAwIBAgIQWkeAtqoFg6pNWF7xC4YXhTANBgkqhkiG9w0"
             b"BAQsFADAVMRMwEQYDVQQDDApTRVJWRVIyMDE2MB4XDTE3MDUyNzA5MD"
@@ -441,9 +443,10 @@ class TestCertificateHash(object):
         mock_socket.getpeercert.return_value = cert_der
 
         raw_response = HTTPResponse()
-        raw_response._fp = mocker.MagicMock()
-        raw_response._fp.fp.raw._sock = mock_socket
-        raw_response._fp.fp._sock = mock_socket
+        mock_fp = mocker.MagicMock()
+        raw_response._fp = mock_fp
+        mock_fp.fp.raw._sock = mock_socket
+        mock_fp.fp._sock = mock_socket
 
         response = mocker.MagicMock()
         response.raw = raw_response

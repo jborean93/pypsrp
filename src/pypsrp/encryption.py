@@ -1,7 +1,7 @@
 import logging
 import re
 import struct
-import typing
+import typing as t
 
 from pypsrp._utils import to_bytes
 from pypsrp.exceptions import WinRMError
@@ -9,19 +9,19 @@ from pypsrp.exceptions import WinRMError
 log = logging.getLogger(__name__)
 
 
-class WinRMEncryption(object):
+class WinRMEncryption:
     SIXTEEN_KB = 16384
     MIME_BOUNDARY = "--Encrypted Boundary"
     CREDSSP = "application/HTTP-CredSSP-session-encrypted"
     KERBEROS = "application/HTTP-Kerberos-session-encrypted"
     SPNEGO = "application/HTTP-SPNEGO-session-encrypted"
 
-    def __init__(self, context: typing.Any, protocol: str) -> None:
+    def __init__(self, context: t.Any, protocol: str) -> None:
         log.debug("Initialising WinRMEncryption helper for protocol %s" % protocol)
         self.context = context
         self.protocol = protocol
 
-    def wrap_message(self, message: bytes) -> typing.Tuple[str, bytes]:
+    def wrap_message(self, message: bytes) -> tuple[str, bytes]:
         log.debug("Wrapping message")
         if self.protocol == self.CREDSSP and len(message) > self.SIXTEEN_KB:
             content_type = "multipart/x-multi-encrypted"
@@ -69,9 +69,11 @@ class WinRMEncryption(object):
             log.debug("Actual unwrapped length: %d, expected unwrapped length: %d" % (actual_length, expected_length))
             if actual_length != expected_length:
                 raise WinRMError(
-                    "The encrypted length from the server does "
-                    "not match the expected length, decryption "
-                    "failed, actual: %d != expected: %d" % (actual_length, expected_length)
+                    (
+                        "The encrypted length from the server does not match the expected length, decryption failed, "
+                        + "actual: %d != expected: %d"
+                    )
+                    % (actual_length, expected_length)
                 )
             message += unwrapped_data
 

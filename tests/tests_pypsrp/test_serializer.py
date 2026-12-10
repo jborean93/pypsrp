@@ -1,3 +1,4 @@
+import typing as t
 import uuid
 import xml.etree.ElementTree as ET
 from queue import Empty, Queue
@@ -18,7 +19,7 @@ from pypsrp.serializer import Serializer, TaggedValue
 from . import assert_xml_diff
 
 
-class TestSerializer(object):
+class TestSerializer:
     @pytest.mark.parametrize(
         "input_val, expected",
         [
@@ -29,7 +30,7 @@ class TestSerializer(object):
             ["upper_X000a_string\nnewline", "upper_x005F_X000a_string_x000A_newline"],
         ],
     )
-    def test_serialize_string(self, input_val, expected):
+    def test_serialize_string(self, input_val: str | None, expected: str | None) -> None:
         serializer = Serializer()
 
         actual_serial = serializer._serialize_string(input_val)
@@ -50,10 +51,12 @@ class TestSerializer(object):
             [TaggedValue("U32", 1), "<U32>1</U32>"],
         ],
     )
-    def test_serialize_primitives(self, data, expected):
+    def test_serialize_primitives(self, data: t.Any, expected: str) -> None:
         serializer = Serializer()
 
         actual = serializer.serialize(data)
+
+        assert actual is not None
         actual_xml = to_unicode(ET.tostring(actual))
         expected_xml = to_unicode(expected)
         assert actual_xml == expected_xml
@@ -63,17 +66,18 @@ class TestSerializer(object):
             data = data.value
         assert deserial_actual == data
 
-    def test_serialize_byte_string_py3(self):
+    def test_serialize_byte_string_py3(self) -> None:
         serialzier = Serializer()
         expected = "<BA>YWJj</BA>"
         actual = serialzier.serialize(b"abc")
+        assert actual is not None
         actual_xml = to_unicode(ET.tostring(actual))
         expected_xml = to_unicode(expected)
         assert actual_xml == expected_xml
 
-    def test_serialize_queue(self):
+    def test_serialize_queue(self) -> None:
         serializer = Serializer()
-        data = Queue()
+        data: Queue[str] = Queue()
         data.put("0")
         data.put("1")
         data.put("2")
@@ -83,6 +87,7 @@ class TestSerializer(object):
             "<QUE><S>0</S><S>1</S><S>2</S></QUE></Obj>"
         )
         actual = serializer.serialize(data)
+        assert actual is not None
         actual_xml = to_string(ET.tostring(actual))
         assert actual_xml == expected
 
@@ -94,7 +99,7 @@ class TestSerializer(object):
         with pytest.raises(Empty):
             deserial_actual.get(block=False)
 
-    def test_serialize_stack(self):
+    def test_serialize_stack(self) -> None:
         # Python doesn't have a native type so serializing a list will reverse
         # the entries as a stack is last in first out. When deserializing we
         # don't reverse the entries as .pop(0) should return the last entry
@@ -110,13 +115,15 @@ class TestSerializer(object):
         )
 
         actual = serializer.serialize(data, StackMeta())
+
+        assert actual is not None
         actual_xml = to_string(ET.tostring(actual))
         assert actual_xml == expected
 
         deserial_actual = serializer.deserialize(actual)
         assert deserial_actual == ["2", "1", "0"]
 
-    def test_serialize_list(self):
+    def test_serialize_list(self) -> None:
         serializer = Serializer()
         data = []
         data.append("0")
@@ -129,13 +136,15 @@ class TestSerializer(object):
         )
 
         actual = serializer.serialize(data)
+
+        assert actual is not None
         actual_xml = to_string(ET.tostring(actual))
         assert actual_xml == expected
 
         deserial_actual = serializer.deserialize(actual)
         assert deserial_actual == ["0", "1", "2"]
 
-    def test_serialize_list_as_ie(self):
+    def test_serialize_list_as_ie(self) -> None:
         serializer = Serializer()
         data = []
         data.append("0")
@@ -148,31 +157,34 @@ class TestSerializer(object):
         )
 
         actual = serializer.serialize(data, ListMeta("IE"))
+
+        assert actual is not None
         actual_xml = to_string(ET.tostring(actual))
         assert actual_xml == expected
 
-    def test_serialize_secure_string_no_cipher(self):
+    def test_serialize_secure_string_no_cipher(self) -> None:
         serializer = Serializer()
         with pytest.raises(SerializationError) as err:
             serializer._serialize_secure_string("")
         assert str(err.value) == "Cannot generate secure string as cipher is not initialised"
 
-    def test_deserialize_secure_string_no_cipher(self):
+    def test_deserialize_secure_string_no_cipher(self) -> None:
         serializer = Serializer()
         # should just return the input var
-        actual = serializer._deserialize_secure_string("a")
+        actual = serializer._deserialize_secure_string("a")  # pyright: ignore[reportArgumentType]
         assert actual == "a"
 
-    def test_serialize_dynamic_obj(self):
+    def test_serialize_dynamic_obj(self) -> None:
         serializer = Serializer()
         expected = '<Obj RefId="0"><MS><S N="key">value</S></MS></Obj>'
         obj = GenericComplexObject()
         obj.extended_properties["key"] = "value"
         actual = serializer.serialize(obj)
+        assert actual is not None
         actual_xml = to_string(ET.tostring(actual))
         assert actual_xml == expected
 
-    def test_serialize_dynamic_complex(self):
+    def test_serialize_dynamic_complex(self) -> None:
         serializer = Serializer()
         expected = (
             '<Obj RefId="0"><TN RefId="0">'
@@ -190,10 +202,12 @@ class TestSerializer(object):
         obj.to_string = "to string value"
 
         actual = serializer.serialize(obj)
+
+        assert actual is not None
         actual_xml = to_string(ET.tostring(actual))
         assert actual_xml == expected
 
-    def test_deserialize_obj_no_types(self):
+    def test_deserialize_obj_no_types(self) -> None:
         serializer = Serializer()
         xml = '<Obj RefId="0"><MS><S N="key">value</S></MS></Obj>'
         actual = serializer.deserialize(xml)
@@ -204,23 +218,23 @@ class TestSerializer(object):
         assert actual.to_string is None
         assert actual.types == []
 
-    def test_deserialize_obj_missing_prop(self):
+    def test_deserialize_obj_missing_prop(self) -> None:
         class SerialObject(ComplexObject):
-            def __init__(self, **kwargs):
+            def __init__(self, **kwargs: t.Any) -> None:
                 super(SerialObject, self).__init__()
                 self._types = ["System.Test", "System.Object"]
                 self._extended_properties = (("man_prop", ObjectMeta("S", optional=False)),)
                 self.man_prop = kwargs.get("man_prop")
 
         serializer = Serializer()
-        xml = '<Obj RefId="0"><TN RefId="0"><T>System.Test</T>' "<T>System.Object</T></TN><MS /></Obj>"
+        xml = '<Obj RefId="0"><TN RefId="0"><T>System.Test</T><T>System.Object</T></TN><MS /></Obj>'
         with pytest.raises(SerializationError) as err:
             serializer.deserialize(xml, ObjectMeta("Obj", object=SerialObject))
         assert str(err.value) == "Mandatory return value for 'Unknown' was not found on object Unknown"
 
-    def test_deserialize_obj_missing_prop_names(self):
+    def test_deserialize_obj_missing_prop_names(self) -> None:
         class SerialObject(ComplexObject):
-            def __init__(self, **kwargs):
+            def __init__(self, **kwargs: t.Any) -> None:
                 super(SerialObject, self).__init__()
                 self._types = ["System.Test", "System.Object"]
                 self._extended_properties = (("man_prop", ObjectMeta("S", name="key", optional=False)),)
@@ -235,7 +249,7 @@ class TestSerializer(object):
             serializer.deserialize(xml, ObjectMeta("Obj", object=SerialObject))
         assert str(err.value) == "Mandatory return value for 'key' was not found on object obj"
 
-    def test_deserialize_dynamic_obj_type_ref(self):
+    def test_deserialize_dynamic_obj_type_ref(self) -> None:
         serializer = Serializer()
         xml1 = (
             '<Obj RefId="0"><TN RefId="0">'
@@ -255,12 +269,12 @@ class TestSerializer(object):
         assert str(actual) == "to string value 2"
         assert actual.types == ["System.Management.Automation.PSCustomObject", "System.Object"]
 
-    def test_deserialize_empty_string(self):
+    def test_deserialize_empty_string(self) -> None:
         serializer = Serializer()
         actual = serializer.deserialize("")
         assert actual == ""
 
-    def test_deserialize_unknown_tag(self):
+    def test_deserialize_unknown_tag(self) -> None:
         serializer = Serializer()
         xml = """<Obj N="Value" RefId="14">
     <MS>
@@ -276,7 +290,7 @@ class TestSerializer(object):
         actual = serializer.deserialize(xml, ObjectMeta("fake", object=GenericComplexObject))
         assert actual == xml
 
-    def test_serialize_circualr_reference(self):
+    def test_serialize_circualr_reference(self) -> None:
         serializer = Serializer()
         obj = GenericComplexObject()
         obj.types = [
@@ -311,10 +325,11 @@ class TestSerializer(object):
             '<Nil N="SecurityIdentifierString" /></Props></Obj>'
         )
         actual = serializer.serialize(obj)
+        assert actual is not None
         actual_xml = to_string(ET.tostring(actual))
         assert_xml_diff(actual_xml, expected)
 
-    def test_deserialize_circular_reference(self):
+    def test_deserialize_circular_reference(self) -> None:
         serializer = Serializer()
         xml = """<Obj N="DomainId" RefId="44">
     <TN RefId="6">

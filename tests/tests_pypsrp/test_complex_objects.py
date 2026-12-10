@@ -26,14 +26,14 @@ from pypsrp.serializer import Serializer
 from . import assert_xml_diff
 
 
-def normalise_xml(xml_string):
-    xml = "".join([l.lstrip() for l in to_unicode(xml_string).splitlines()])
+def normalise_xml(xml_string: str | bytes) -> str:
+    xml = "".join([line.lstrip() for line in to_unicode(xml_string).splitlines()])
     xml = ET.fromstring(xml)
     return to_unicode(ET.tostring(xml))
 
 
-class TestEnum(object):
-    def test_enum_invalid_value(self):
+class TestEnum:
+    def test_enum_invalid_value(self) -> None:
         state = PSThreadOptions(value=PSThreadOptions.DEFAULT)
         assert str(state) == "Default"
         state.value = 15
@@ -44,7 +44,7 @@ class TestEnum(object):
         )
 
 
-class TestHostInfo(object):
+class TestHostInfo:
     HOST_XML = """<Obj RefId="0">
             <MS>
                 <Obj N="_hostDefaultData" RefId="1">
@@ -186,7 +186,7 @@ class TestHostInfo(object):
             </MS>
         </Obj>"""
 
-    def test_create_host_info(self):
+    def test_create_host_info(self) -> None:
         serializer = Serializer()
 
         foreground_color = Color(value=Color.CYAN)
@@ -219,25 +219,27 @@ class TestHostInfo(object):
         expected_xml = normalise_xml(self.HOST_XML)
 
         actual = serializer.serialize(host_info)
+
+        assert actual is not None
         actual_xml = normalise_xml(ET.tostring(actual))
         assert_xml_diff(actual_xml, expected_xml)
 
 
-class TestRemoteStreamOptions(object):
-    def test_to_string_one_value(self):
+class TestRemoteStreamOptions:
+    def test_to_string_one_value(self) -> None:
         options = RemoteStreamOptions(value=1)
         expected = "AddInvocationInfoToErrorRecord"
         actual = str(options)
         assert actual == expected
 
-    def test_to_string_multiple_values(self):
+    def test_to_string_multiple_values(self) -> None:
         options = RemoteStreamOptions(value=3)
         expected = "AddInvocationInfoToErrorRecord, AddInvocationInfoToWarningRecord"
         actual = str(options)
         assert actual == expected
 
 
-class TestPipeline(object):
+class TestPipeline:
     PIPE_SINGLE = """<Obj RefId="0">
         <MS>
             <B N="IsNested">false</B>
@@ -580,7 +582,7 @@ class TestPipeline(object):
         </MS>
     </Obj>"""
 
-    def test_create_pipeline_single(self):
+    def test_create_pipeline_single(self) -> None:
         serializer = Serializer()
 
         command = Command(protocol_version="2.2")
@@ -598,10 +600,12 @@ class TestPipeline(object):
         expected_xml = normalise_xml(self.PIPE_SINGLE)
 
         actual = serializer.serialize(pipeline)
+
+        assert actual is not None
         actual_xml = normalise_xml(ET.tostring(actual))
         assert_xml_diff(actual_xml, expected_xml)
 
-    def test_create_pipeline_multiple(self):
+    def test_create_pipeline_multiple(self) -> None:
         serializer = Serializer()
 
         command1 = Command(protocol_version="2.2")
@@ -635,10 +639,12 @@ class TestPipeline(object):
         expected_xml = normalise_xml(self.PIPE_MULTIPLE)
 
         actual = serializer.serialize(pipeline)
+
+        assert actual is not None
         actual_xml = normalise_xml(ET.tostring(actual))
         assert_xml_diff(actual_xml, expected_xml)
 
-    def test_parse_pipeline_single(self):
+    def test_parse_pipeline_single(self) -> None:
         serializer = Serializer()
         actual = serializer.deserialize(normalise_xml(self.PIPE_SINGLE), ObjectMeta("Obj", object=Pipeline))
         assert actual.history is None
@@ -661,7 +667,7 @@ class TestPipeline(object):
         assert str(actual.commands[0].merge_warning) == "None"
         assert actual.commands[0].use_local_scope is False
 
-    def test_parse_pipeline_multiple(self):
+    def test_parse_pipeline_multiple(self) -> None:
         serializer = Serializer()
         actual = serializer.deserialize(normalise_xml(self.PIPE_MULTIPLE), ObjectMeta("Obj", object=Pipeline))
         assert actual.history is None
@@ -711,65 +717,65 @@ class TestPipeline(object):
         assert actual.commands[2].use_local_scope is False
 
 
-class TestCommandType(object):
-    def test_to_string_one_value(self):
+class TestCommandType:
+    def test_to_string_one_value(self) -> None:
         command_type = CommandType(value=1)
         expected = "Alias"
         actual = str(command_type)
         assert actual == expected
 
-    def test_to_string_multiple_values(self):
+    def test_to_string_multiple_values(self) -> None:
         command_type = CommandType(value=3)
         expected = "Alias, Function"
         actual = str(command_type)
         assert actual == expected
 
-    def test_to_string_all(self):
+    def test_to_string_all(self) -> None:
         command_type = CommandType(value=CommandType.ALL)
         expected = "All"
         actual = str(command_type)
         assert actual == expected
 
 
-class TestPipelineResultTypes(object):
-    def test_to_string_one_value(self):
+class TestPipelineResultTypes:
+    def test_to_string_one_value(self) -> None:
         result_type = PipelineResultTypes(value=1)
         expected = "Output"
         actual = str(result_type)
         assert actual == expected
 
-    def test_to_string_multiple_values(self):
+    def test_to_string_multiple_values(self) -> None:
         result_type = PipelineResultTypes(value=3)
         expected = "Warning"
         actual = str(result_type)
         assert actual == expected
 
-    def test_to_string_multiple_values_protocol_v2(self):
+    def test_to_string_multiple_values_protocol_v2(self) -> None:
         result_type = PipelineResultTypes(protocol_version_2=True, value=3)
         expected = "Output, Error"
         actual = str(result_type)
         assert actual == expected
 
-    def test_to_string_none(self):
+    def test_to_string_none(self) -> None:
         result_type = PipelineResultTypes(value=PipelineResultTypes.NONE)
         expected = "None"
         actual = str(result_type)
         assert actual == expected
 
-    def test_to_string_all(self):
+    def test_to_string_all(self) -> None:
         result_type = PipelineResultTypes(value=PipelineResultTypes.ALL)
         expected = "All"
         actual = str(result_type)
         assert actual == expected
 
-    def test_to_string_null(self):
+    def test_to_string_null(self) -> None:
         result_type = PipelineResultTypes(value=PipelineResultTypes.NULL)
         expected = "Null"
         actual = str(result_type)
         assert actual == expected
 
 
-class TestBufferCell(object):
+class TestBufferCell:
     BUFFER_CELL = """<Obj RefId="0">
     <Props>
         <C N="character">65</C>
@@ -792,7 +798,7 @@ class TestBufferCell(object):
     </Props>
 </Obj>"""
 
-    def test_create_buffer_cell(self):
+    def test_create_buffer_cell(self) -> None:
         serializer = Serializer()
 
         buffer_cell = BufferCell(
@@ -804,11 +810,12 @@ class TestBufferCell(object):
 
         expected_xml = normalise_xml(self.BUFFER_CELL)
         actual = serializer.serialize(buffer_cell)
+        assert actual is not None
         actual_xml = normalise_xml(ET.tostring(actual))
 
         assert_xml_diff(actual_xml, expected_xml)
 
-    def test_parse_buffer_cell(self):
+    def test_parse_buffer_cell(self) -> None:
         serializer = Serializer()
         actual = serializer.deserialize(normalise_xml(self.BUFFER_CELL), ObjectMeta("Obj", object=BufferCell))
 
@@ -818,7 +825,7 @@ class TestBufferCell(object):
         assert actual.cell_type == BufferCellType.COMPLETE
 
 
-class TestArray(object):
+class TestArray:
     SINGLE_ARRAY = """<Obj RefId="0">
     <MS>
         <Obj N="mae" RefId="1">
@@ -941,13 +948,14 @@ class TestArray(object):
     </MS>
 </Obj>"""
 
-    def test_create_array(self):
+    def test_create_array(self) -> None:
         serializer = Serializer()
 
         array = Array(array=[1, 2, 3])
 
         expected_xml = normalise_xml(self.SINGLE_ARRAY)
         actual = serializer.serialize(array)
+        assert actual is not None
         actual_xml = normalise_xml(ET.tostring(actual))
 
         assert_xml_diff(actual_xml, expected_xml)
@@ -955,11 +963,12 @@ class TestArray(object):
         array.array = [4, 5, 6]
         expected_xml = normalise_xml(self.SINGLE_ARRAY2)
         actual = serializer.serialize(array)
+        assert actual is not None
         actual_xml = normalise_xml(ET.tostring(actual))
 
         assert_xml_diff(actual_xml, expected_xml)
 
-    def test_parse_array(self):
+    def test_parse_array(self) -> None:
         serializer = Serializer()
         actual = serializer.deserialize(self.SINGLE_ARRAY, ObjectMeta("Obj", object=Array))
         array = actual.array
@@ -967,18 +976,19 @@ class TestArray(object):
         assert actual.mae == [1, 2, 3]
         assert actual.mal == [3]
 
-    def test_two_dimensional_create_array(self):
+    def test_two_dimensional_create_array(self) -> None:
         serializer = Serializer()
 
         array = Array(array=[[1, 2, 3], [4, 5, 6], [7, 8, 9]])
 
         expected_xml = normalise_xml(self.TWO_ARRAY)
         actual = serializer.serialize(array)
+        assert actual is not None
         actual_xml = normalise_xml(ET.tostring(actual))
 
         assert_xml_diff(actual_xml, expected_xml)
 
-    def test_parse_two_dimensional_array(self):
+    def test_parse_two_dimensional_array(self) -> None:
         serializer = Serializer()
         actual = serializer.deserialize(self.TWO_ARRAY, ObjectMeta("Obj", object=Array))
         array = actual.array
@@ -986,7 +996,7 @@ class TestArray(object):
         assert actual.mae == [1, 2, 3, 4, 5, 6, 7, 8, 9]
         assert actual.mal == [3, 3]
 
-    def test_three_dimensional_create_array(self):
+    def test_three_dimensional_create_array(self) -> None:
         serializer = Serializer()
 
         array = Array(
@@ -998,11 +1008,12 @@ class TestArray(object):
 
         expected_xml = normalise_xml(self.THREE_ARRAY)
         actual = serializer.serialize(array)
+        assert actual is not None
         actual_xml = normalise_xml(ET.tostring(actual))
 
         assert_xml_diff(actual_xml, expected_xml)
 
-    def test_parse_three_dimensional_array(self):
+    def test_parse_three_dimensional_array(self) -> None:
         serializer = Serializer()
         actual = serializer.deserialize(self.THREE_ARRAY, ObjectMeta("Obj", object=Array))
         array = actual.array

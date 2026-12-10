@@ -1,16 +1,16 @@
 # Copyright: (c) 2018, Jordan Borean (@jborean93) <jborean93@gmail.com>
 # MIT License (see LICENSE or https://opensource.org/licenses/MIT)
 
-from __future__ import division
 
 import base64
+import collections.abc as c
 import hashlib
 import logging
 import os
 import shutil
 import tempfile
 import types
-import typing
+import typing as t
 import warnings
 import xml.etree.ElementTree as ET
 
@@ -29,11 +29,11 @@ from pypsrp.wsman import WSMan
 log = logging.getLogger(__name__)
 
 
-class Client(object):
+class Client:
     def __init__(
         self,
         server: str,
-        **kwargs: typing.Any,
+        **kwargs: t.Any,
     ) -> None:
         """
         Creates a client object used to do the following
@@ -59,9 +59,9 @@ class Client(object):
 
     def __exit__(
         self,
-        exc_type: typing.Optional[typing.Type[BaseException]],
-        value: typing.Optional[BaseException],
-        traceback: typing.Optional[types.TracebackType],
+        exc_type: type[BaseException] | None,
+        value: BaseException | None,
+        traceback: types.TracebackType | None,
     ) -> None:
         self.close()
 
@@ -92,7 +92,7 @@ class Client(object):
         :return: The absolute path of the file on the Windows host
         """
 
-        def read_buffer(b_path: bytes, total_size: int, buffer_size: int) -> typing.Iterator:
+        def read_buffer(b_path: bytes, total_size: int, buffer_size: int) -> c.Iterator[list[str]]:
             offset = 0
             sha1 = hashlib.sha1()
 
@@ -146,8 +146,8 @@ class Client(object):
         self,
         command: str,
         encoding: str = "437",
-        environment: typing.Optional[typing.Dict[str, str]] = None,
-    ) -> typing.Tuple[str, str, int]:
+        environment: dict[str, str] | None = None,
+    ) -> tuple[str, str, int]:
         """
         Executes a command in a cmd shell and returns the stdout/stderr/rc of
         that process. This uses the raw WinRS layer and can be used to execute
@@ -182,8 +182,8 @@ class Client(object):
         self,
         script: str,
         configuration_name: str = DEFAULT_CONFIGURATION_NAME,
-        environment: typing.Optional[typing.Dict[str, str]] = None,
-    ) -> typing.Tuple[str, PSDataStreams, bool]:
+        environment: dict[str, str] | None = None,
+    ) -> tuple[str, PSDataStreams, bool]:
         """
         Executes a PowerShell script in a PowerShell runspace pool. This uses
         the PSRP layer and is designed to run a PowerShell script and not a
@@ -282,8 +282,8 @@ class Client(object):
                 log.debug("Remote Hash: %s, Local Hash: %s" % (expected_hash, actual_hash))
                 if actual_hash != expected_hash:
                     raise WinRMError(
-                        "Failed to fetch file %s, hash mismatch\n"
-                        "Source: %s\nFetched: %s" % (src, expected_hash, actual_hash)
+                        "Failed to fetch file %s, hash mismatch\nSource: %s\nFetched: %s"
+                        % (src, expected_hash, actual_hash)
                     )
                 shutil.copy(path, dest)
             finally:
@@ -312,7 +312,7 @@ class Client(object):
             element = ET.fromstring(output)
             namespace = element.tag.replace("Objs", "")[1:-1]
 
-            errors: typing.List[str] = []
+            errors: list[str] = []
             for error in element.findall("{%s}S[@S='Error']" % namespace):
                 errors.append(error.text or "")
 
