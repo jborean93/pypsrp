@@ -287,6 +287,47 @@ class TestSerializer:
         actual = serializer.deserialize(xml, ObjectMeta("fake", object=GenericComplexObject))
         assert actual == xml
 
+    def test_deserialize_unknown_tag_from_element(self) -> None:
+        serializer = Serializer()
+        xml = '<Obj N="Value" RefId="14"><MS><I32 N="height">50</I32></MS></Obj>'
+        actual = serializer.deserialize(ET.fromstring(xml), ObjectMeta("fake", object=GenericComplexObject))
+        assert actual == xml
+
+    def test_deserialize_complex_object_xml_from_element(self) -> None:
+        serializer = Serializer()
+        xml = (
+            '<Obj RefId="0"><TN RefId="0"><T>System.Object</T></TN><ToString>value</ToString>'
+            '<MS><S N="key">value</S></MS></Obj>'
+        )
+        actual = serializer.deserialize(ET.fromstring(xml))
+        assert isinstance(actual, GenericComplexObject)
+        assert actual.extended_properties == {"key": "value"}
+        assert actual._xml == xml
+
+    def test_deserialize_complex_object_xml_from_string(self) -> None:
+        serializer = Serializer()
+        xml = """<Obj RefId="0">
+    <TN RefId="0"><T>System.Object</T></TN>
+    <MS><S N="key">value</S></MS>
+</Obj>"""
+        actual = serializer.deserialize(xml)
+        assert isinstance(actual, GenericComplexObject)
+        assert actual._xml == xml
+
+    @pytest.mark.parametrize(
+        "value, expected",
+        [
+            ["", ""],
+            ["plain string", "plain string"],
+            ["under_score _x not escaped", "under_score _x not escaped"],
+            ["_x000A_", "\n"],
+            ["a_x005F_x000A_b", "a_x000A_b"],
+        ],
+    )
+    def test_deserialize_string_escapes(self, value: str, expected: str) -> None:
+        serializer = Serializer()
+        assert serializer._deserialize_string(value) == expected
+
     def test_serialize_circualr_reference(self) -> None:
         serializer = Serializer()
         obj = GenericComplexObject()

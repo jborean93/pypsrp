@@ -1484,6 +1484,67 @@ class TestFragmenter:
         assert actual[3].message_type == MessageType.PIPELINE_INPUT
         assert actual[3].data.data == "890"
 
+    def test_defragment_many_fragments_one_buffer(self) -> None:
+        serial = Serializer()
+        sender = Fragmenter(70, serial)
+        receiver = Fragmenter(70, serial)
+
+        blocks = [PipelineInput(str(i)) for i in range(50)]
+        data = b"".join(sender.fragment_multiple(blocks, "00000000-0000-0000-0000-000000000000"))
+
+        actual = receiver.defragment(data)
+        assert [t.cast(PipelineInput, m.data).data for m in actual] == [str(i) for i in range(50)]
+        assert receiver.incoming_buffer == {}
+
+    def test_defragment_large_message_many_fragments(self) -> None:
+        serial = Serializer()
+        sender = Fragmenter(64, serial)
+        receiver = Fragmenter(64, serial)
+
+        value = "a" * 10000
+        msg = sender.fragment(PipelineInput(value), "00000000-0000-0000-0000-000000000000")
+        assert len(msg) > 100
+
+        actual = []
+        for fragment in msg[:-1]:
+            assert receiver.defragment(fragment) == []
+        actual.extend(receiver.defragment(msg[-1]))
+
+        assert len(actual) == 1
+        assert actual[0].message_type == MessageType.PIPELINE_INPUT
+        assert actual[0].data.data == value
+        assert receiver.incoming_buffer == {}
+
+    def test_fragment_unpack_from(self) -> None:
+        frag1 = Fragment(1, 0, b"abc", start=True, end=False).pack()
+        frag2 = Fragment(1, 1, b"defg", start=False, end=True).pack()
+        data = b"prefix" + frag1 + frag2
+
+        actual1, offset = Fragment._unpack_from(data, 6)
+        assert offset == 6 + len(frag1)
+        assert actual1.object_id == 1
+        assert actual1.fragment_id == 0
+        assert actual1.start is True
+        assert actual1.end is False
+        assert actual1.data == b"abc"
+
+        actual2, offset = Fragment._unpack_from(data, offset)
+        assert offset == len(data)
+        assert actual2.object_id == 1
+        assert actual2.fragment_id == 1
+        assert actual2.start is False
+        assert actual2.end is True
+        assert actual2.data == b"defg"
+
+    def test_fragment_unpack(self) -> None:
+        frag1 = Fragment(1, 0, b"abc", start=True, end=True).pack()
+        frag2 = Fragment(2, 0, b"defg", start=True, end=True).pack()
+
+        actual, remaining = Fragment.unpack(frag1 + frag2)
+        assert actual.object_id == 1
+        assert actual.data == b"abc"
+        assert remaining == frag2
+
     def test_defragment_invalid_frag_id(self) -> None:
         serial = Serializer()
         fragmenter = Fragmenter(70, serial)

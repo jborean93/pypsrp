@@ -61,6 +61,15 @@ def _element_text(element: ET.Element) -> str:
     return t.cast(str, element.text)
 
 
+def _element_to_string(element: ET.Element, element_string: str | None) -> str:
+    # Returns the original XML string if one was provided, otherwise
+    # serializes the element.
+    if element_string is not None:
+        return element_string
+
+    return ET.tostring(element, encoding="utf-8", method="xml").decode()
+
+
 class Serializer:
     def __init__(self) -> None:
         self.obj_id = 0
@@ -188,6 +197,9 @@ class Serializer:
         if clear:
             self._clear()
 
+        # The XML string is only needed for a few code paths. Producing it
+        # with ET.tostring is expensive, so it is only done when required.
+        element_string: str | None = None
         if isinstance(element, str):
             element_string = element
             try:
@@ -195,9 +207,6 @@ class Serializer:
             except ET.ParseError as err:
                 log.warning("Failed to parse data '%s' as XML, return raw xml: %s" % (element_string, str(err)))
                 return element_string
-        else:
-            xml_string = ET.tostring(element, encoding="utf-8", method="xml")
-            element_string = xml_string.decode()
 
         metadata = metadata or ObjectMeta()
         if metadata.tag == "*":
@@ -358,7 +367,7 @@ class Serializer:
         # element
         obj: t.Any
         if metadata is None:
-            obj = element_string
+            obj = element_string = _element_to_string(element, element_string)
         elif metadata.tag == "Obj":
             obj = self._deserialize_obj(element, metadata)
         elif metadata.tag == "ObjDynamic":
@@ -373,13 +382,13 @@ class Serializer:
             obj = self._deserialize_dct(element)
         else:
             log.warning("Unknown metadata tag type '%s', failed to deserialize object" % metadata.tag)
-            obj = element_string
+            obj = element_string = _element_to_string(element, element_string)
 
         if element.tag == "Obj":
             self.obj[element.attrib["RefId"]] = obj
 
         if isinstance(obj, ComplexObject):
-            obj._xml = element_string
+            obj._xml = _element_to_string(element, element_string)
 
         return obj
 
@@ -775,6 +784,10 @@ class Serializer:
     ) -> str:
         if value is None:
             return ""
+
+        # Fast path, only strings containing an _xHHHH_ escape need decoding.
+        if "_x" not in value:
+            return value
 
         def rplcr(matchobj: re.Match[bytes]) -> bytes:
             # The matched object is the UTF-16 byte representation of the UTF-8
