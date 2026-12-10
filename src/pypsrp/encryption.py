@@ -38,7 +38,7 @@ class WinRMEncryption:
 
         encrypted_msg += self._mime_footer()
 
-        log.debug("Created wrapped message of content type %s" % content_type)
+        log.debug("Created wrapped message of content type %s", content_type)
         return content_type, encrypted_msg
 
     @classmethod
@@ -91,7 +91,7 @@ class WinRMEncryption:
 
             actual_length = len(unwrapped_data)
 
-            log.debug("Actual unwrapped length: %d, expected unwrapped length: %d" % (actual_length, expected_length))
+            log.debug("Actual unwrapped length: %d, expected unwrapped length: %d", actual_length, expected_length)
             if actual_length != expected_length:
                 raise WinRMError(
                     (

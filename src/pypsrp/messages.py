@@ -86,12 +86,23 @@ class MessageType:
     PIPELINE_HOST_RESPONSE = 0x00041101
 
 
+_EMPTY_UUID = uuid.UUID(int=0)
+
+
+def _to_uuid(value: str | uuid.UUID | None) -> uuid.UUID:
+    if value is None:
+        return _EMPTY_UUID
+    if isinstance(value, uuid.UUID):
+        return value
+    return uuid.UUID(value)
+
+
 class Message:
     def __init__(
         self,
         destination: int,
-        rpid: str | None,
-        pid: str | None,
+        rpid: str | uuid.UUID | None,
+        pid: str | uuid.UUID | None,
         data: ComplexObject | PipelineOutput | PublicKeyRequest,
         serializer: Serializer,
     ):
@@ -112,9 +123,8 @@ class Message:
         # Every PSRP message class defines MESSAGE_TYPE but the ComplexObject base type does not.
         self.message_type: int = data.MESSAGE_TYPE  # pyright: ignore[reportAttributeAccessIssue]
 
-        empty_uuid = uuid.UUID(bytes=b"\x00" * 16)
-        self.rpid = uuid.UUID(rpid) if rpid is not None else empty_uuid
-        self.pid = uuid.UUID(pid) if pid is not None else empty_uuid
+        self.rpid = _to_uuid(rpid)
+        self.pid = _to_uuid(pid)
         self.data = data
         self._serializer = serializer
 
@@ -141,7 +151,8 @@ class Message:
             message_data = ET.tostring(msg, encoding="utf-8", method="xml")
         else:
             message_data = msg
-        log.debug("Packing PSRP message: %s" % message_data.decode())
+        if log.isEnabledFor(logging.DEBUG):
+            log.debug("Packing PSRP message: %s", message_data.decode())
 
         data = struct.pack("<I", self.destination)
         data += struct.pack("<I", self.message_type)
@@ -160,8 +171,8 @@ class Message:
     ) -> Message:
         destination = struct.unpack("<I", data[0:4])[0]
         message_type = struct.unpack("<I", data[4:8])[0]
-        rpid = str(uuid.UUID(bytes_le=data[8:24]))
-        pid = str(uuid.UUID(bytes_le=data[24:40]))
+        rpid = uuid.UUID(bytes_le=data[8:24])
+        pid = uuid.UUID(bytes_le=data[24:40])
 
         if data[40:43] == b"\xef\xbb\xbf":
             # 40-43 is the UTF-8 BOM which we don't care about
@@ -169,41 +180,9 @@ class Message:
         else:
             message_data = data[40:].decode()
 
-        log.debug("Unpacking PSRP message of type %d: %s" % (message_type, message_data))
+        log.debug("Unpacking PSRP message of type %d: %s", message_type, message_data)
 
-        message_obj = {
-            MessageType.SESSION_CAPABILITY: SessionCapability,
-            MessageType.INIT_RUNSPACEPOOL: InitRunspacePool,
-            MessageType.PUBLIC_KEY: PublicKey,
-            MessageType.ENCRYPTED_SESSION_KEY: EncryptedSessionKey,
-            MessageType.PUBLIC_KEY_REQUEST: PublicKeyRequest,
-            MessageType.SET_MAX_RUNSPACES: SetMaxRunspaces,
-            MessageType.SET_MIN_RUNSPACES: SetMinRunspaces,
-            MessageType.RUNSPACE_AVAILABILITY: RunspaceAvailability,
-            MessageType.RUNSPACEPOOL_STATE: RunspacePoolStateMessage,
-            MessageType.CREATE_PIPELINE: CreatePipeline,
-            MessageType.GET_AVAILABLE_RUNSPACES: GetAvailableRunspaces,
-            MessageType.USER_EVENT: UserEvent,
-            MessageType.APPLICATION_PRIVATE_DATA: ApplicationPrivateData,
-            MessageType.GET_COMMAND_METADATA: GetCommandMetadata,
-            MessageType.RUNSPACEPOOL_HOST_CALL: RunspacePoolHostCall,
-            MessageType.RUNSPACEPOOL_HOST_RESPONSE: RunspacePoolHostResponse,
-            MessageType.PIPELINE_INPUT: PipelineInput,
-            MessageType.END_OF_PIPELINE_INPUT: EndOfPipelineInput,
-            MessageType.PIPELINE_OUTPUT: PipelineOutput,
-            MessageType.ERROR_RECORD: ErrorRecordMessage,
-            MessageType.PIPELINE_STATE: PipelineState,
-            MessageType.DEBUG_RECORD: DebugRecord,
-            MessageType.VERBOSE_RECORD: VerboseRecord,
-            MessageType.WARNING_RECORD: WarningRecord,
-            MessageType.PROGRESS_RECORD: ProgressRecord,
-            MessageType.INFORMATION_RECORD: InformationRecord,
-            MessageType.PIPELINE_HOST_CALL: PipelineHostCall,
-            MessageType.PIPELINE_HOST_RESPONSE: PipelineHostResponse,
-            MessageType.CONNECT_RUNSPACEPOOL: ConnectRunspacePool,
-            MessageType.RUNSPACEPOOL_INIT_DATA: RunspacePoolInitData,
-            MessageType.RESET_RUNSPACE_STATE: ResetRunspaceState,
-        }[message_type]
+        message_obj = _MESSAGE_TYPES[message_type]
 
         # PIPELINE_OUTPUT is a weird one, it contains the actual output objects
         # not encapsulated so we set it to a dynamic object and the serializer
@@ -960,3 +939,38 @@ class ResetRunspaceState(ComplexObject):
         super().__init__()
         self._extended_properties = (("ci", ObjectMeta("I64", name="ci")),)
         self.ci = ci
+
+
+_MESSAGE_TYPES: dict[int, type[ComplexObject | PipelineOutput | PublicKeyRequest]] = {
+    MessageType.SESSION_CAPABILITY: SessionCapability,
+    MessageType.INIT_RUNSPACEPOOL: InitRunspacePool,
+    MessageType.PUBLIC_KEY: PublicKey,
+    MessageType.ENCRYPTED_SESSION_KEY: EncryptedSessionKey,
+    MessageType.PUBLIC_KEY_REQUEST: PublicKeyRequest,
+    MessageType.SET_MAX_RUNSPACES: SetMaxRunspaces,
+    MessageType.SET_MIN_RUNSPACES: SetMinRunspaces,
+    MessageType.RUNSPACE_AVAILABILITY: RunspaceAvailability,
+    MessageType.RUNSPACEPOOL_STATE: RunspacePoolStateMessage,
+    MessageType.CREATE_PIPELINE: CreatePipeline,
+    MessageType.GET_AVAILABLE_RUNSPACES: GetAvailableRunspaces,
+    MessageType.USER_EVENT: UserEvent,
+    MessageType.APPLICATION_PRIVATE_DATA: ApplicationPrivateData,
+    MessageType.GET_COMMAND_METADATA: GetCommandMetadata,
+    MessageType.RUNSPACEPOOL_HOST_CALL: RunspacePoolHostCall,
+    MessageType.RUNSPACEPOOL_HOST_RESPONSE: RunspacePoolHostResponse,
+    MessageType.PIPELINE_INPUT: PipelineInput,
+    MessageType.END_OF_PIPELINE_INPUT: EndOfPipelineInput,
+    MessageType.PIPELINE_OUTPUT: PipelineOutput,
+    MessageType.ERROR_RECORD: ErrorRecordMessage,
+    MessageType.PIPELINE_STATE: PipelineState,
+    MessageType.DEBUG_RECORD: DebugRecord,
+    MessageType.VERBOSE_RECORD: VerboseRecord,
+    MessageType.WARNING_RECORD: WarningRecord,
+    MessageType.PROGRESS_RECORD: ProgressRecord,
+    MessageType.INFORMATION_RECORD: InformationRecord,
+    MessageType.PIPELINE_HOST_CALL: PipelineHostCall,
+    MessageType.PIPELINE_HOST_RESPONSE: PipelineHostResponse,
+    MessageType.CONNECT_RUNSPACEPOOL: ConnectRunspacePool,
+    MessageType.RUNSPACEPOOL_INIT_DATA: RunspacePoolInitData,
+    MessageType.RESET_RUNSPACE_STATE: ResetRunspaceState,
+}

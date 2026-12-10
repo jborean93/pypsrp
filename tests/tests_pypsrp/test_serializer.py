@@ -27,6 +27,11 @@ class TestSerializer:
             ["treble clef %s" % b"\xd8\x34\xdd\x1e".decode("utf-16-be"), "treble clef _xD834__xDD1E_"],
             [None, None],
             ["upper_X000a_string\nnewline", "upper_x005F_X000a_string_x000A_newline"],
+            ["printable_x000A_ascii", "printable_x005F_x000A_ascii"],
+            ["no underscore or controls", "no underscore or controls"],
+            ["c1 control \x85 and del \x7f", "c1 control _x0085_ and del _x007F_"],
+            ["non-ascii \u00e9 only", "non-ascii \u00e9 only"],
+            ["", ""],
         ],
     )
     def test_serialize_string(self, input_val: str | None, expected: str | None) -> None:
@@ -327,6 +332,53 @@ class TestSerializer:
     def test_deserialize_string_escapes(self, value: str, expected: str) -> None:
         serializer = Serializer()
         assert serializer._deserialize_string(value) == expected
+
+    def test_serialize_does_not_mutate_metadata(self) -> None:
+        serializer = Serializer()
+        meta = ObjectMeta()
+
+        int_element = serializer.serialize(1, meta)
+        str_element = serializer.serialize("a", meta)
+
+        assert int_element is not None and int_element.tag == "I32"
+        assert str_element is not None and str_element.tag == "S"
+        assert meta.tag == "*"
+
+    def test_serialize_list_shared_value_meta(self) -> None:
+        serializer = Serializer()
+        meta = ListMeta()
+
+        actual = serializer.serialize([1, "a", True], meta)
+
+        assert actual is not None
+        assert [e.tag for e in actual.findall("LST/*")] == ["I32", "S", "B"]
+        assert meta.list_value_meta.tag == "*"
+
+    def test_deserialize_list_value_meta_set_by_entries(self) -> None:
+        # An untyped Obj after a primitive in the same list is returned as the
+        # raw XML string. The WriteProgress host call relies on this for its
+        # ProgressRecord argument.
+        serializer = Serializer()
+        obj_xml = '<Obj RefId="1"><MS><S N="Activity">activity</S></MS></Obj>'
+        xml = '<Obj RefId="0"><LST><I32>1</I32>%s</LST></Obj>' % obj_xml
+
+        actual = serializer.deserialize(xml, ListMeta())
+        assert actual == [1, obj_xml]
+
+    def test_deserialize_type_metadata_not_shared(self) -> None:
+        # The metadata for known types must be new for each lookup so a list
+        # does not affect later lists of the same type.
+        serializer = Serializer()
+        obj_xml = '<Obj RefId="1"><MS><S N="Activity">activity</S></MS></Obj>'
+        tn = '<TN RefId="0"><T>System.Collections.ArrayList</T><T>System.Object</T></TN>'
+
+        first = serializer.deserialize('<Obj RefId="0">%s<LST><I32>1</I32>%s</LST></Obj>' % (tn, obj_xml))
+        assert first == [1, obj_xml]
+
+        second = serializer.deserialize('<Obj RefId="0">%s<LST>%s</LST></Obj>' % (tn, obj_xml))
+        assert len(second) == 1
+        assert isinstance(second[0], GenericComplexObject)
+        assert second[0].extended_properties == {"Activity": "activity"}
 
     def test_serialize_circualr_reference(self) -> None:
         serializer = Serializer()

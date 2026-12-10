@@ -9,7 +9,6 @@ import re
 import typing as t
 import uuid
 import xml.etree.ElementTree as ET
-from copy import copy
 from queue import Empty, Queue
 
 from cryptography.hazmat.primitives.padding import PKCS7
@@ -51,8 +50,8 @@ from pypsrp.messages import (
 
 log = logging.getLogger(__name__)
 
-_PackFunction = t.Callable[[ObjectMeta, t.Any], "ET.Element | str | None"]
-_UnpackFunction = t.Callable[[ET.Element], t.Any]
+_PackFunction = t.Callable[["Serializer", ObjectMeta, t.Any], "ET.Element | str | None"]
+_UnpackFunction = t.Callable[["Serializer", ET.Element], t.Any]
 
 
 def _element_text(element: ET.Element) -> str:
@@ -120,60 +119,27 @@ class Serializer:
 
             return value_element
 
+        # The metadata may be shared, so the resolved tag is kept locally rather
+        # than being set on the metadata.
         metadata = metadata or ObjectMeta()
-        if metadata.tag == "*":
+        tag = metadata.tag
+        if tag == "*":
             if isinstance(value, TaggedValue):
-                metadata.tag = value.tag
+                tag = value.tag
                 value = value.value
             else:
-                metadata.tag = self._get_tag_from_value(value)
+                tag = self._get_tag_from_value(value)
 
-        pack_functions: dict[str, _PackFunction] = {
-            # primitive types
-            "S": lambda m, d: self._serialize_string(d),
-            # Pre-existing bug: this only accepts 1 argument so it raises TypeError if used, kept as is to avoid a
-            # behaviour change.
-            "ToString": lambda d: self._serialize_string(d),  # pyright: ignore[reportAssignmentType, reportArgumentType]
-            "C": lambda m, d: str(ord(d)),
-            "B": lambda m, d: str(d).lower(),
-            "DT": lambda m, d: None,
-            "TS": lambda m, d: str(d),
-            "By": lambda m, d: str(d),
-            "SB": lambda m, d: str(d),
-            "U16": lambda m, d: str(d),
-            "I16": lambda m, d: str(d),
-            "U32": lambda m, d: str(d),
-            "I32": lambda m, d: str(d),
-            "U64": lambda m, d: str(d),
-            "I64": lambda m, d: str(d),
-            "Sg": lambda m, d: str(d),
-            "Db": lambda m, d: str(d),
-            "D": lambda m, d: str(d),
-            "BA": lambda m, d: base64.b64encode(d).decode(),
-            "G": lambda m, d: str(d),
-            "URI": lambda m, d: self._serialize_string(d),
-            "Version": lambda m, d: str(d),
-            "XD": lambda m, d: self._serialize_string(d),
-            "SBK": lambda m, d: self._serialize_string(d),
-            "SS": lambda m, d: self._serialize_secure_string(d),
-            "Obj": self._serialize_obj,
-            "ObjDynamic": self._serialize_dynamic_obj,
-            "LST": self._serialize_lst,
-            "IE": self._serialize_ie,
-            "QUE": self._serialize_que,
-            "STK": self._serialize_stk,
-            "DCT": self._serialize_dct,
-        }
-        pack_function = pack_functions[metadata.tag]
+        pack_function = _PACK_FUNCTIONS[tag]
 
         if value is None:
             if metadata.optional:
                 return None
             element = ET.Element("Nil")
         else:
-            element_value = pack_function(metadata, value)
+            element_value = pack_function(self, metadata, value)
             if isinstance(element_value, str):
-                element = ET.Element(metadata.tag)
+                element = ET.Element(tag)
                 element.text = element_value
             else:
                 # The DT packer returns None, serializing DateTime is not
@@ -208,6 +174,10 @@ class Serializer:
                 log.warning("Failed to parse data '%s' as XML, return raw xml: %s" % (element_string, str(err)))
                 return element_string
 
+        # Unlike serialize(), the resolved tag is set on the metadata. List
+        # entries share the list's value metadata so an entry can affect how
+        # later entries are deserialized. Host method call args rely on this,
+        # e.g. the ProgressRecord in WriteProgress is returned as an XML string.
         metadata = metadata or ObjectMeta()
         if metadata.tag == "*":
             metadata.tag = element.tag
@@ -216,113 +186,13 @@ class Serializer:
         obj_types = self._get_types_from_obj(element)
 
         # check if it is a primitive object
-        unpack_functions: dict[str, _UnpackFunction] = {
-            # Primitive types
-            "S": lambda d: self._deserialize_string(d.text),
-            "ToString": lambda d: self._deserialize_string(d.text),
-            "C": lambda d: chr(int(_element_text(d))),
-            "B": lambda d: _element_text(d).lower() == "true",
-            "DT": lambda d: d.text,
-            "TS": lambda d: d.text,
-            "By": lambda d: int(_element_text(d)),
-            "SB": lambda d: int(_element_text(d)),
-            "U16": lambda d: int(_element_text(d)),
-            "I16": lambda d: int(_element_text(d)),
-            "U32": lambda d: int(_element_text(d)),
-            "I32": lambda d: int(_element_text(d)),
-            "U64": lambda d: int(_element_text(d)),
-            "I64": lambda d: int(_element_text(d)),
-            "Sg": lambda d: float(_element_text(d)),
-            "Db": lambda d: float(_element_text(d)),
-            "D": lambda d: d.text,  # TODO: deserialize this
-            "BA": lambda d: base64.b64decode(_element_text(d)),
-            "G": lambda d: uuid.UUID(_element_text(d)),
-            "URI": lambda d: self._deserialize_string(d.text),
-            "Nil": lambda d: None,
-            "Version": lambda d: d.text,
-            "XD": lambda d: self._deserialize_string(d.text),
-            "SBK": lambda d: self._deserialize_string(d.text),
-            "SS": lambda d: self._deserialize_secure_string(d),
-            # references an object already deserialized
-            "Ref": lambda d: self.obj[d.attrib["RefId"]],
-        }
-        unpack_function = unpack_functions.get(element.tag)
-
+        unpack_function = _UNPACK_FUNCTIONS.get(element.tag)
         if unpack_function is not None:
-            return unpack_function(element)
+            return unpack_function(self, element)
 
         # not a primitive object, so try and decode the complex object
         if type(metadata) is ObjectMeta and metadata.object is None:
-            structures = {
-                "Selected.Microsoft.PowerShell.Commands.GenericMeasureInfo": ObjectMeta(
-                    "Obj", object=CommandMetadataCount
-                ),
-                "System.Array": ListMeta(),
-                "System.Collections.ArrayList": ListMeta(),
-                "System.Collections.Hashtable": DictionaryMeta(),
-                "System.Collections.Generic.List": ListMeta(),
-                "System.Collections.Queue": QueueMeta(),
-                "System.Collections.Stack": StackMeta(),
-                "System.ConsoleColor": ObjectMeta("Obj", object=Color),
-                "System.Management.Automation.CommandOrigin": ObjectMeta("Obj", object=CommandOrigin),
-                "System.Management.Automation.DebugRecord": ObjectMeta("Obj", object=DebugRecord),
-                "System.Management.Automation.ErrorRecord": ObjectMeta("Obj", object=ErrorRecordMessage),
-                "System.Management.Automation.Host.Coordinates": ObjectMeta("Obj", object=Coordinates),
-                "System.Management.Automation.Host.KeyInfo": ObjectMeta("Obj", object=KeyInfoDotNet),
-                "System.Management.Automation.Host.Size": ObjectMeta("Obj", object=Size),
-                "System.Management.Automation.InformationalRecord": ObjectMeta("Obj", object=InformationalRecord),
-                "System.Management.Automation.InformationRecord": ObjectMeta("Obj", object=InformationRecord),
-                "System.Management.Automation.ParameterMetadata": ObjectMeta("Obj", object=ParameterMetadata),
-                "System.Management.Automation.ProgressRecordType": ObjectMeta("Obj", object=ProgressRecordType),
-                "System.Management.Automation.PSBoundParametersDictionary": DictionaryMeta(),
-                "System.Management.Automation.PSCredential": ObjectMeta("Obj", object=PSCredential),
-                "System.Management.Automation.PSObject": ObjectMeta("ObjDynamic", object=GenericComplexObject),
-                "System.Management.Automation.PSPrimitiveDictionary": DictionaryMeta(),
-                "System.Management.Automation.PSTypeName": ObjectMeta("S"),
-                "System.Management.Automation.Remoting.RemoteHostMethodId": ObjectMeta(
-                    "Obj", object=HostMethodIdentifier
-                ),
-                "System.Management.Automation.Runspaces.ApartmentState": ObjectMeta("Obj", object=ApartmentState),
-                "System.Management.Automation.Runspaces.PipelineResultTypes": ObjectMeta(
-                    "Obj", object=PipelineResultTypes
-                ),
-                "System.Management.Automation.Runspaces.PSThreadOptions": ObjectMeta("Obj", object=PSThreadOptions),
-                "System.Management.Automation.Runspaces.RemoteStreamOptions": ObjectMeta(
-                    "Obj", object=RemoteStreamOptions
-                ),
-                "System.Management.Automation.SessionStateEntryVisibility": ObjectMeta(
-                    "Obj", object=SessionStateEntryVisibility
-                ),
-                "System.Management.Automation.VerboseRecord": ObjectMeta("Obj", object=VerboseRecord),
-                "System.Management.Automation.WarningRecord": ObjectMeta("Obj", object=WarningRecord),
-                "System.Globalization.CultureInfo": ObjectMeta("Obj", object=CultureInfo),
-                # Fallback to the GenericComplexObject
-                "System.Object": ObjectMeta("ObjDynamic", object=GenericComplexObject),
-                # Primitive types
-                "System.String": ObjectMeta("S"),
-                "System.Char": ObjectMeta("C"),
-                "System.Boolean": ObjectMeta("B"),
-                "System.DateTime": ObjectMeta("DT"),
-                # None: ObjectMeta("TS"), # duration timespan
-                "System.Byte": ObjectMeta("By"),
-                "System.SByte": ObjectMeta("SB"),
-                "System.UInt16": ObjectMeta("U16"),
-                "System.Int16": ObjectMeta("I16"),
-                "System.UInt32": ObjectMeta("U32"),
-                "System.Int32": ObjectMeta("I32"),
-                "System.UInt64": ObjectMeta("U64"),
-                "System.Int64": ObjectMeta("I64"),
-                "System.Single": ObjectMeta("Sg"),
-                "System.Double": ObjectMeta("Db"),
-                "System.Decimal": ObjectMeta("D"),
-                # None: ObjectMeta("BA"), # Byte array base64 encoded
-                "System.Guid": ObjectMeta("G"),
-                "System.Uri": ObjectMeta("URI"),
-                "System.Version": ObjectMeta("Version"),
-                "System.Xml.XmlDocument": ObjectMeta("XD"),
-                "System.Management.Automation.ScriptBlock": ObjectMeta("SBK"),
-                "System.Security.SecureString": ObjectMeta("SS"),
-            }
+            structures = _TYPE_METADATA
 
             # fallback to GenericComplexObject if no types were defined
             if metadata.tag == "Obj" and len(obj_types) == 0:
@@ -351,14 +221,14 @@ class Serializer:
                     is_list = True
                 elif obj_type.startswith("System.Collections.Generic.Dictionary`2[["):
                     dict_meta = obj_type[41:-2].split("],[")
-                    key_type = structures.get(dict_meta[0].split(",")[0], ObjectMeta())
-                    value_type = structures.get(dict_meta[1].split(",")[0], ObjectMeta())
+                    key_type = structures.get(dict_meta[0].split(",")[0], ObjectMeta)()
+                    value_type = structures.get(dict_meta[1].split(",")[0], ObjectMeta)()
                     metadata = DictionaryMeta(dict_key_meta=key_type, dict_value_meta=value_type)
                     break
 
-                obj_meta = structures.get(obj_type)
-                if obj_meta is not None:
-                    metadata = obj_meta
+                meta_factory = structures.get(obj_type)
+                if meta_factory is not None:
+                    metadata = meta_factory()
                     if is_list:
                         metadata = ListMeta(list_value_meta=metadata)
                     break
@@ -381,7 +251,7 @@ class Serializer:
         elif metadata.tag == "DCT":
             obj = self._deserialize_dct(element)
         else:
-            log.warning("Unknown metadata tag type '%s', failed to deserialize object" % metadata.tag)
+            log.warning("Unknown metadata tag type '%s', failed to deserialize object", metadata.tag)
             obj = element_string = _element_to_string(element, element_string)
 
         if element.tag == "Obj":
@@ -554,8 +424,7 @@ class Serializer:
 
         lst = ET.SubElement(obj, tag)
         for value in iter(values):
-            entry_meta = copy(metadata.list_value_meta)
-            self.serialize(value, entry_meta, parent=lst, clear=False)
+            self.serialize(value, metadata.list_value_meta, parent=lst, clear=False)
 
         return obj
 
@@ -580,10 +449,8 @@ class Serializer:
 
         for key, value in iterator:
             en = ET.SubElement(dct, "En")
-            key_meta = copy(metadata.dict_key_meta)
-            value_meta = copy(metadata.dict_value_meta)
-            self.serialize(key, key_meta, parent=en, clear=False)
-            self.serialize(value, value_meta, parent=en, clear=False)
+            self.serialize(key, metadata.dict_key_meta, parent=en, clear=False)
+            self.serialize(value, metadata.dict_value_meta, parent=en, clear=False)
 
         return obj
 
@@ -606,8 +473,15 @@ class Serializer:
         # encoded, normally _ isn't encoded except when preceding x
         # The MS-PSRP docs don't state this but the _x0000_ matcher is case insensitive so we need to make sure we
         # escape _X as well as _x.
-        string_value = re.sub("(?i)_(x)", "_x005F_\\1", value)
-        string_value = re.sub(self._serial_str, rplcr, string_value)
+        string_value = value
+        if "_" in string_value:
+            string_value = re.sub("(?i)_(x)", "_x005F_\\1", string_value)
+
+        # Printable ASCII strings cannot contain any of the control or
+        # surrogate pair characters that need encoding, this is a lot faster
+        # than scanning with the regex.
+        if not (string_value.isascii() and string_value.isprintable()):
+            string_value = re.sub(self._serial_str, rplcr, string_value)
 
         return string_value
 
@@ -898,3 +772,138 @@ class TaggedValue:
     ) -> None:
         self.tag = tag
         self.value = value
+
+
+# Lookup tables used by Serializer, built once at import. deserialize() can
+# set the tag on the metadata it is given, so _TYPE_METADATA holds factories
+# that create new metadata for each lookup rather than shared instances.
+_PACK_FUNCTIONS: dict[str, _PackFunction] = {
+    # primitive types
+    "S": lambda s, m, d: s._serialize_string(d),
+    # Pre-existing bug: this only accepts 1 argument so it raises TypeError if used, kept as is to avoid a
+    # behaviour change.
+    "ToString": lambda s, d: s._serialize_string(d),  # pyright: ignore[reportAssignmentType, reportArgumentType]
+    "C": lambda s, m, d: str(ord(d)),
+    "B": lambda s, m, d: str(d).lower(),
+    "DT": lambda s, m, d: None,
+    "TS": lambda s, m, d: str(d),
+    "By": lambda s, m, d: str(d),
+    "SB": lambda s, m, d: str(d),
+    "U16": lambda s, m, d: str(d),
+    "I16": lambda s, m, d: str(d),
+    "U32": lambda s, m, d: str(d),
+    "I32": lambda s, m, d: str(d),
+    "U64": lambda s, m, d: str(d),
+    "I64": lambda s, m, d: str(d),
+    "Sg": lambda s, m, d: str(d),
+    "Db": lambda s, m, d: str(d),
+    "D": lambda s, m, d: str(d),
+    "BA": lambda s, m, d: base64.b64encode(d).decode(),
+    "G": lambda s, m, d: str(d),
+    "URI": lambda s, m, d: s._serialize_string(d),
+    "Version": lambda s, m, d: str(d),
+    "XD": lambda s, m, d: s._serialize_string(d),
+    "SBK": lambda s, m, d: s._serialize_string(d),
+    "SS": lambda s, m, d: s._serialize_secure_string(d),
+    "Obj": Serializer._serialize_obj,
+    "ObjDynamic": Serializer._serialize_dynamic_obj,
+    "LST": Serializer._serialize_lst,
+    "IE": Serializer._serialize_ie,
+    "QUE": Serializer._serialize_que,
+    "STK": Serializer._serialize_stk,
+    "DCT": Serializer._serialize_dct,
+}
+
+_UNPACK_FUNCTIONS: dict[str, _UnpackFunction] = {
+    # Primitive types
+    "S": lambda s, d: s._deserialize_string(d.text),
+    "ToString": lambda s, d: s._deserialize_string(d.text),
+    "C": lambda s, d: chr(int(_element_text(d))),
+    "B": lambda s, d: _element_text(d).lower() == "true",
+    "DT": lambda s, d: d.text,
+    "TS": lambda s, d: d.text,
+    "By": lambda s, d: int(_element_text(d)),
+    "SB": lambda s, d: int(_element_text(d)),
+    "U16": lambda s, d: int(_element_text(d)),
+    "I16": lambda s, d: int(_element_text(d)),
+    "U32": lambda s, d: int(_element_text(d)),
+    "I32": lambda s, d: int(_element_text(d)),
+    "U64": lambda s, d: int(_element_text(d)),
+    "I64": lambda s, d: int(_element_text(d)),
+    "Sg": lambda s, d: float(_element_text(d)),
+    "Db": lambda s, d: float(_element_text(d)),
+    "D": lambda s, d: d.text,  # TODO: deserialize this
+    "BA": lambda s, d: base64.b64decode(_element_text(d)),
+    "G": lambda s, d: uuid.UUID(_element_text(d)),
+    "URI": lambda s, d: s._deserialize_string(d.text),
+    "Nil": lambda s, d: None,
+    "Version": lambda s, d: d.text,
+    "XD": lambda s, d: s._deserialize_string(d.text),
+    "SBK": lambda s, d: s._deserialize_string(d.text),
+    "SS": lambda s, d: s._deserialize_secure_string(d),
+    # references an object already deserialized
+    "Ref": lambda s, d: s.obj[d.attrib["RefId"]],
+}
+
+_TYPE_METADATA: dict[str, t.Callable[[], ObjectMeta]] = {
+    "Selected.Microsoft.PowerShell.Commands.GenericMeasureInfo": lambda: ObjectMeta("Obj", object=CommandMetadataCount),
+    "System.Array": ListMeta,
+    "System.Collections.ArrayList": ListMeta,
+    "System.Collections.Hashtable": DictionaryMeta,
+    "System.Collections.Generic.List": ListMeta,
+    "System.Collections.Queue": QueueMeta,
+    "System.Collections.Stack": StackMeta,
+    "System.ConsoleColor": lambda: ObjectMeta("Obj", object=Color),
+    "System.Management.Automation.CommandOrigin": lambda: ObjectMeta("Obj", object=CommandOrigin),
+    "System.Management.Automation.DebugRecord": lambda: ObjectMeta("Obj", object=DebugRecord),
+    "System.Management.Automation.ErrorRecord": lambda: ObjectMeta("Obj", object=ErrorRecordMessage),
+    "System.Management.Automation.Host.Coordinates": lambda: ObjectMeta("Obj", object=Coordinates),
+    "System.Management.Automation.Host.KeyInfo": lambda: ObjectMeta("Obj", object=KeyInfoDotNet),
+    "System.Management.Automation.Host.Size": lambda: ObjectMeta("Obj", object=Size),
+    "System.Management.Automation.InformationalRecord": lambda: ObjectMeta("Obj", object=InformationalRecord),
+    "System.Management.Automation.InformationRecord": lambda: ObjectMeta("Obj", object=InformationRecord),
+    "System.Management.Automation.ParameterMetadata": lambda: ObjectMeta("Obj", object=ParameterMetadata),
+    "System.Management.Automation.ProgressRecordType": lambda: ObjectMeta("Obj", object=ProgressRecordType),
+    "System.Management.Automation.PSBoundParametersDictionary": DictionaryMeta,
+    "System.Management.Automation.PSCredential": lambda: ObjectMeta("Obj", object=PSCredential),
+    "System.Management.Automation.PSObject": lambda: ObjectMeta("ObjDynamic", object=GenericComplexObject),
+    "System.Management.Automation.PSPrimitiveDictionary": DictionaryMeta,
+    "System.Management.Automation.PSTypeName": lambda: ObjectMeta("S"),
+    "System.Management.Automation.Remoting.RemoteHostMethodId": lambda: ObjectMeta("Obj", object=HostMethodIdentifier),
+    "System.Management.Automation.Runspaces.ApartmentState": lambda: ObjectMeta("Obj", object=ApartmentState),
+    "System.Management.Automation.Runspaces.PipelineResultTypes": lambda: ObjectMeta("Obj", object=PipelineResultTypes),
+    "System.Management.Automation.Runspaces.PSThreadOptions": lambda: ObjectMeta("Obj", object=PSThreadOptions),
+    "System.Management.Automation.Runspaces.RemoteStreamOptions": lambda: ObjectMeta("Obj", object=RemoteStreamOptions),
+    "System.Management.Automation.SessionStateEntryVisibility": lambda: ObjectMeta(
+        "Obj", object=SessionStateEntryVisibility
+    ),
+    "System.Management.Automation.VerboseRecord": lambda: ObjectMeta("Obj", object=VerboseRecord),
+    "System.Management.Automation.WarningRecord": lambda: ObjectMeta("Obj", object=WarningRecord),
+    "System.Globalization.CultureInfo": lambda: ObjectMeta("Obj", object=CultureInfo),
+    # Fallback to the GenericComplexObject
+    "System.Object": lambda: ObjectMeta("ObjDynamic", object=GenericComplexObject),
+    # Primitive types
+    "System.String": lambda: ObjectMeta("S"),
+    "System.Char": lambda: ObjectMeta("C"),
+    "System.Boolean": lambda: ObjectMeta("B"),
+    "System.DateTime": lambda: ObjectMeta("DT"),
+    # None: lambda: ObjectMeta("TS"), # duration timespan
+    "System.Byte": lambda: ObjectMeta("By"),
+    "System.SByte": lambda: ObjectMeta("SB"),
+    "System.UInt16": lambda: ObjectMeta("U16"),
+    "System.Int16": lambda: ObjectMeta("I16"),
+    "System.UInt32": lambda: ObjectMeta("U32"),
+    "System.Int32": lambda: ObjectMeta("I32"),
+    "System.UInt64": lambda: ObjectMeta("U64"),
+    "System.Int64": lambda: ObjectMeta("I64"),
+    "System.Single": lambda: ObjectMeta("Sg"),
+    "System.Double": lambda: ObjectMeta("Db"),
+    "System.Decimal": lambda: ObjectMeta("D"),
+    # None: lambda: ObjectMeta("BA"), # Byte array base64 encoded
+    "System.Guid": lambda: ObjectMeta("G"),
+    "System.Uri": lambda: ObjectMeta("URI"),
+    "System.Version": lambda: ObjectMeta("Version"),
+    "System.Xml.XmlDocument": lambda: ObjectMeta("XD"),
+    "System.Management.Automation.ScriptBlock": lambda: ObjectMeta("SBK"),
+    "System.Security.SecureString": lambda: ObjectMeta("SS"),
+}

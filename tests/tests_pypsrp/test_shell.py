@@ -187,3 +187,24 @@ class TestWinRS:
             assert err.value.provider_fault == "The parameter is incorrect."
             assert err.value.provider_path == "%systemroot%\\system32\\winrscmd.dll"
             assert err.value.reason == "The parameter is incorrect."
+
+
+class TestProcess:
+    def test_output_buffers(self) -> None:
+        process = Process(WinRS(WSMan("")), "cmd.exe")
+        assert process.stdout == b""
+        assert process.stderr == b""
+        assert isinstance(process.stdout, bytes)
+
+        process._stdout += b"out1"
+        process._stdout += b"out2"
+        process._stderr += b"err"
+        assert process.stdout == b"out1out2"
+        assert process.stderr == b"err"
+        assert isinstance(process.stdout, bytes)
+        assert isinstance(process.stderr, bytes)
+
+        process.stdout = b"replaced"
+        process.stderr = b""
+        assert process.stdout == b"replaced"
+        assert process.stderr == b""

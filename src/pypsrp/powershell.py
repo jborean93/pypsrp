@@ -597,10 +597,7 @@ class RunspacePool:
         )
         public_numbers = self._exchange_key.public_key().public_numbers()
         exponent = struct.pack("<I", public_numbers.e)
-        modulus = b""
-        for i in range(0, 256):
-            byte_value = struct.pack("B", public_numbers.n >> (i * 8) & 0xFF)
-            modulus += byte_value
+        modulus = public_numbers.n.to_bytes(256, "little")
 
         # the public key bytes follow a set structure defined in MS-PSRP
         public_key_bytes = b"\x06\x02\x00\x00\x00\xa4\x00\x00\x52\x53\x41\x31\x00\x08\x00\x00" + exponent + modulus
@@ -896,7 +893,7 @@ class RunspacePool:
     ) -> ComplexObject:
         state_msg = t.cast(RunspacePoolStateMessage, message.data)
 
-        log.debug("Received RunspacePoolState with state: %d" % state_msg.state)
+        log.debug("Received RunspacePoolState with state: %d", state_msg.state)
         self.state = state_msg.state
         if self.state == RunspacePoolState.BROKEN:
             raise InvalidPSRPOperation("Received a broken RunspacePoolState message: %s" % str(state_msg.error_record))
@@ -1592,7 +1589,7 @@ class PowerShell:
     ) -> None:
         msg_state = t.cast(PipelineState, message.data)
 
-        log.debug("Received PipelineState with state: %d" % msg_state.state)
+        log.debug("Received PipelineState with state: %d", msg_state.state)
         self.state = msg_state.state
         if msg_state.error_record is not None:
             self.streams.error.append(msg_state.error_record)
