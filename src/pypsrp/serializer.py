@@ -4,12 +4,13 @@
 import base64
 import binascii
 import collections.abc as c
+import datetime
 import logging
 import re
 import typing as t
 import uuid
 import xml.etree.ElementTree as ET
-from queue import Empty, Queue
+from queue import Queue
 
 from cryptography.hazmat.primitives.padding import PKCS7
 
@@ -53,6 +54,46 @@ log = logging.getLogger(__name__)
 _PackFunction = t.Callable[["Serializer", ObjectMeta, t.Any], "ET.Element | str | None"]
 _UnpackFunction = t.Callable[["Serializer", ET.Element], t.Any]
 
+# A string escape sequence _xHHHH_ for a UTF-16 code unit, the x and hex digits
+# are case insensitive like .NET's XmlConvert.DecodeName which PowerShell uses
+# when deserializing a string. DecodeName also accepts an 8 digit code point
+# form but PowerShell never produces it so it is not decoded.
+_STRING_DESERIAL_ESCAPE = re.compile(r"_[Xx]([0-9A-Fa-f]{4})_")
+
+# _x starts an escape sequence so a literal _x or _X is escaped as _x005F_x.
+# MS-PSRP does not state this but the decoder is case insensitive.
+_STRING_SERIAL_ESCAPE_ESCAPE = re.compile("_([Xx])")
+
+# C0, C1, lone surrogates and chars that are a surrogate pair in UTF-16, these
+# are escaped as _xHHHH_ for each UTF-16 code unit.
+_STRING_SERIAL_ESCAPE = re.compile("[\u0000-\u001f\u007f-\u009f\ud800-\udfff\U00010000-\U0010ffff]")
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
+# The largest magnitude a System.Decimal can hold.
+_DECIMAL_MAX = 2**96 - 1
+
+
+def _decode_string_escape(match: re.Match[str]) -> str:
+    return chr(int(match.group(1), 16))
+
+
+def _serialize_datetime(value: t.Any) -> str:
+    if not isinstance(value, datetime.datetime):
+        return str(value)
+
+    # Matches how PowerShell serializes the DateTime Kind. A naive datetime has
+    # no offset and is Unspecified, UTC uses Z and is Utc, any other timezone
+    # uses its offset and is converted to Local by the receiver.
+    if value.tzname() == "UTC" and value.utcoffset() == datetime.timedelta(0):
+        return value.replace(tzinfo=None).isoformat() + "Z"
+
+    return value.isoformat()
+
+
+def _encode_string_escape(match: re.Match[str]) -> str:
+    hex_char = binascii.hexlify(match.group(0).encode("utf-16-be", errors="surrogatepass")).decode().upper()
+    return "".join(["_x%s_" % hex_char[i : i + 4] for i in range(0, len(hex_char), 4)])
+
 
 def _element_text(element: ET.Element) -> str:
     # Primitive elements always contain text. A missing value is passed
@@ -78,14 +119,6 @@ class Serializer:
         self.tn: dict[str, t.Any] = {}
 
         self.cipher: t.Any = None
-        # Finds C0, C1 and surrogate pairs in a unicode string for us to
-        # encode according to the PSRP rules
-        self._serial_str = re.compile("[\u0000-\u001f\u007f-\u009f\U00010000-\U0010ffff]")
-
-        # to support surrogate UTF-16 pairs we need to use a UTF-16 regex
-        # so we can replace the UTF-16 string representation with the actual
-        # UTF-16 byte value and then decode that
-        self._deserial_str = re.compile(b"\\x00_\\x00x([\\0\\w]{8})\\x00_")
 
     def serialize(
         self,
@@ -142,8 +175,6 @@ class Serializer:
                 element = ET.Element(tag)
                 element.text = element_value
             else:
-                # The DT packer returns None, serializing DateTime is not
-                # implemented and will fail here as it always has.
                 element = t.cast(ET.Element, element_value)
 
         if metadata.name is not None:
@@ -191,7 +222,7 @@ class Serializer:
             return unpack_function(self, element)
 
         # not a primitive object, so try and decode the complex object
-        if type(metadata) is ObjectMeta and metadata.object is None:
+        if type(metadata) is ObjectMeta and metadata.object is None and metadata.tag != "IE":
             structures = _TYPE_METADATA
 
             # fallback to GenericComplexObject if no types were defined
@@ -242,7 +273,7 @@ class Serializer:
             obj = self._deserialize_obj(element, metadata)
         elif metadata.tag == "ObjDynamic":
             obj = self._deserialize_dynamic_obj(element, metadata)
-        elif metadata.tag == "LST":
+        elif metadata.tag in ["LST", "IE"]:
             obj = self._deserialize_lst(element, metadata)
         elif metadata.tag == "QUE":
             obj = self._deserialize_que(element)
@@ -271,11 +302,19 @@ class Serializer:
 
         value_type = t.cast("type[t.Any]", type(value))
         if value_type is int:
-            return "I32"
+            # The first type that fits, like PowerShell does for a literal.
+            if -0x80000000 <= value <= 0x7FFFFFFF:
+                return "I32"
+            elif -0x8000000000000000 <= value <= 0x7FFFFFFFFFFFFFFF:
+                return "I64"
+            elif abs(value) <= _DECIMAL_MAX:
+                return "D"
+            else:
+                return "Db"
         elif value_type is bool:
             return "B"
         elif value_type is float:
-            return "Sg"
+            return "Db"
         elif value_type is str:
             return "S"
         elif value_type is bytes:
@@ -285,6 +324,8 @@ class Serializer:
             return "BA"
         elif value_type is uuid.UUID:
             return "G"
+        elif isinstance(value, datetime.datetime):
+            return "DT"
         elif value_type is list:
             return "LST"
         elif value_type is dict:
@@ -375,12 +416,13 @@ class Serializer:
         self._create_tn(obj, metadata.list_types)
 
         que = ET.SubElement(obj, "QUE")
-        while True:
-            try:
-                value = values.get(block=False)
-                self.serialize(value, metadata.list_value_meta, parent=que, clear=False)
-            except Empty:
-                break
+        # Copy the entries rather than calling get() which empties the
+        # caller's queue.
+        with values.mutex:
+            entries = list(values.queue)
+
+        for value in entries:
+            self.serialize(value, metadata.list_value_meta, parent=que, clear=False)
 
         return obj
 
@@ -395,12 +437,9 @@ class Serializer:
         self._create_tn(obj, metadata.list_types)
 
         stk = ET.SubElement(obj, "STK")
-        while True:
-            try:
-                value = values.pop()
-                self.serialize(value, metadata.list_value_meta, parent=stk, clear=False)
-            except IndexError:
-                break
+        # The last entry is the top of the stack and is serialized first.
+        for value in reversed(values):
+            self.serialize(value, metadata.list_value_meta, parent=stk, clear=False)
 
         return obj
 
@@ -461,27 +500,16 @@ class Serializer:
         if value is None:
             return None
 
-        def rplcr(matchobj: re.Match[str]) -> str:
-            surrogate_char = matchobj.group(0)
-            byte_char = surrogate_char.encode("utf-16-be")
-            hex_char = binascii.hexlify(byte_char).decode().upper()
-            hex_split = [hex_char[i : i + 4] for i in range(0, len(hex_char), 4)]
-
-            return "".join(["_x%s_" % i for i in hex_split])
-
-        # before running the translation we need to make sure _ before x is
-        # encoded, normally _ isn't encoded except when preceding x
-        # The MS-PSRP docs don't state this but the _x0000_ matcher is case insensitive so we need to make sure we
-        # escape _X as well as _x.
+        # Escape a literal _x first so it is not read as an escape sequence.
         string_value = value
         if "_" in string_value:
-            string_value = re.sub("(?i)_(x)", "_x005F_\\1", string_value)
+            string_value = _STRING_SERIAL_ESCAPE_ESCAPE.sub("_x005F_\\1", string_value)
 
         # Printable ASCII strings cannot contain any of the control or
         # surrogate pair characters that need encoding, this is a lot faster
         # than scanning with the regex.
         if not (string_value.isascii() and string_value.isprintable()):
-            string_value = re.sub(self._serial_str, rplcr, string_value)
+            string_value = _STRING_SERIAL_ESCAPE.sub(_encode_string_escape, string_value)
 
         return string_value
 
@@ -598,7 +626,10 @@ class Serializer:
     ) -> list[t.Any]:
         value_meta = getattr(metadata, "list_value_meta", None)
 
-        list_value = list(self._deserialize_list_values(element, "LST", value_meta=value_meta))
+        # A bare <IE> element is the list itself, any other element, like the
+        # <Obj> wrapper of a typed list, contains the list as a child.
+        list_type = element.tag if element.tag in ["LST", "IE"] else "LST"
+        list_value = list(self._deserialize_list_values(element, list_type, value_meta=value_meta))
 
         return list_value
 
@@ -628,7 +659,16 @@ class Serializer:
         list_type: str,
         value_meta: ObjectMeta | None = None,
     ) -> c.Iterator[t.Any]:
-        entries = element.find(list_type)
+        # A list is either the element itself, like a bare <IE>/<LST> that
+        # was not wrapped in an <Obj>, or a child of the same name. An <Obj>
+        # wrapped list can also use the <IE> form, e.g. a System.Object[] is
+        # serialized as <Obj><IE>...</IE></Obj>.
+        if element.tag == list_type:
+            entries = element
+        else:
+            entries = element.find(list_type)
+            if entries is None:
+                entries = element.find("IE")
         if entries is None:
             return
 
@@ -660,26 +700,19 @@ class Serializer:
             return ""
 
         # Fast path, only strings containing an _xHHHH_ escape need decoding.
-        if "_x" not in value:
+        if "_" not in value or ("_x" not in value and "_X" not in value):
             return value
 
-        def rplcr(matchobj: re.Match[bytes]) -> bytes:
-            # The matched object is the UTF-16 byte representation of the UTF-8
-            # hex string value. We need to decode the byte str to unicode and
-            # then unhexlify that hex string to get the actual bytes of the
-            # _x****_ value, e.g.
-            # group(0) == b"\x00_\x00x\x000\x000\x000\x00A\x00_"
-            # group(1) == b"\x000\x000\x000\x00A"
-            # unicode (from utf-16-be) == u"000A"
-            # returns b"\x00\x0A"
-            match_hex = matchobj.group(1)
-            hex_string = match_hex.decode("utf-16-be")
-            return binascii.unhexlify(hex_string)
+        decoded = _STRING_DESERIAL_ESCAPE.sub(_decode_string_escape, value)
 
-        # get the actual UTF-16 bytes value from the string
-        unicode_bytes = value.encode("utf-16-be")
-        bytes_value = re.sub(self._deserial_str, rplcr, unicode_bytes)
-        return bytes_value.decode("utf-16-be")
+        # A char outside the BMP is escaped as its UTF-16 surrogate pair, e.g.
+        # _xD834__xDD1E_, which decodes to 2 lone surrogates. Round tripping
+        # through UTF-16 joins each pair into the char it represents, a lone
+        # surrogate without its pair is kept as is.
+        if not decoded.isascii() and _SURROGATE.search(decoded):
+            decoded = decoded.encode("utf-16-be", errors="surrogatepass").decode("utf-16-be", errors="surrogatepass")
+
+        return decoded
 
     def _deserialize_secure_string(self, value: ET.Element) -> ET.Element | str:
         if self.cipher is None:
@@ -783,7 +816,7 @@ _PACK_FUNCTIONS: dict[str, _PackFunction] = {
     "ToString": lambda s, m, d: s._serialize_string(d),
     "C": lambda s, m, d: str(ord(d)),
     "B": lambda s, m, d: str(d).lower(),
-    "DT": lambda s, m, d: None,
+    "DT": lambda s, m, d: _serialize_datetime(d),
     "TS": lambda s, m, d: str(d),
     "By": lambda s, m, d: str(d),
     "SB": lambda s, m, d: str(d),

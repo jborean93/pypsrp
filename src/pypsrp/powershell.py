@@ -419,7 +419,6 @@ class RunspacePool:
         """
 
         def response_handler(response: int) -> int:
-            self._max_runspaces = response
             return response
 
         ci = self._ci_counter
@@ -593,7 +592,30 @@ class RunspacePool:
         self.shell.open(options, open_content)
         self.state = RunspacePoolState.NEGOTIATION_SENT
 
-        responses = []
+        responses: list[tuple[int, t.Any]] = []
+        if fragments:
+            # Large messages, like big application_arguments, do not fit in
+            # the creationXml. The remaining fragments are sent as shell input
+            # once the server has replied with its SessionCapability, the
+            # server ends the shell if they are sent before that.
+            while not any(r[0] == MessageType.SESSION_CAPABILITY for r in responses):
+                responses.extend(self._receive())
+
+            for fragment in fragments[:-1]:
+                self.shell.send("stdin", fragment)
+
+            # The server opens the pool while processing the Send with the
+            # last fragment and does not complete the Send until a Receive
+            # can return the result. PowerShell always has a Receive pending
+            # but this client is synchronous, so the Send is given a short
+            # timeout and the timeout fault is ignored. The data was still
+            # accepted and the Receive below gets the result.
+            try:
+                self.shell.send("stdin", fragments[-1], timeout=1)
+            except WSManFaultError as err:
+                if err.code != 0x80338029:  # ERROR_WSMAN_OPERATION_TIMEDOUT
+                    raise
+
         while self.state == RunspacePoolState.NEGOTIATION_SENT:
             responses.extend(self._receive())
 
@@ -721,7 +743,12 @@ class RunspacePool:
             else:
                 raise
 
-        except (_pool_manager.NewConnectionDisabled, TimeoutError, requests.exceptions.ConnectionError):
+        except (
+            _pool_manager.NewConnectionDisabled,
+            TimeoutError,
+            requests.exceptions.ConnectionError,
+            requests.exceptions.Timeout,
+        ):
             # If a timeout or connection error occurs, treat the pool as closed.
             is_closed = True
 
@@ -1286,7 +1313,8 @@ class PowerShell:
             input_iter = iter([input])
 
         no_input = input_iter is None
-        apartment_state = apartment_state or self.runspace_pool.apartment_state
+        if apartment_state is None:
+            apartment_state = self.runspace_pool.apartment_state
         host_info = HostInfo(host=self.runspace_pool.host)
 
         pipeline = Pipeline(

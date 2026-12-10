@@ -1,3 +1,4 @@
+import datetime
 import typing as t
 import uuid
 import xml.etree.ElementTree as ET
@@ -31,6 +32,7 @@ class TestSerializer:
             ["no underscore or controls", "no underscore or controls"],
             ["c1 control \x85 and del \x7f", "c1 control _x0085_ and del _x007F_"],
             ["non-ascii \u00e9 only", "non-ascii \u00e9 only"],
+            ["lone surrogate \udd1e", "lone surrogate _xDD1E_"],
             ["", ""],
         ],
     )
@@ -50,7 +52,13 @@ class TestSerializer:
             [1, "<I32>1</I32>"],
             [True, "<B>true</B>"],
             [False, "<B>false</B>"],
-            [10.0323, "<Sg>10.0323</Sg>"],
+            [10.0323, "<Db>10.0323</Db>"],
+            [2**31 - 1, "<I32>2147483647</I32>"],
+            [-(2**31), "<I32>-2147483648</I32>"],
+            [2**31, "<I64>2147483648</I64>"],
+            [-(2**31) - 1, "<I64>-2147483649</I64>"],
+            [2**63 - 1, "<I64>9223372036854775807</I64>"],
+            [-(2**63), "<I64>-9223372036854775808</I64>"],
             [uuid.UUID(bytes=b"\x00" * 16), "<G>00000000-0000-0000-0000-000000000000</G>"],
             [TaggedValue("U32", 1), "<U32>1</U32>"],
         ],
@@ -68,6 +76,65 @@ class TestSerializer:
         if isinstance(data, TaggedValue):
             data = data.value
         assert deserial_actual == data
+
+    @pytest.mark.parametrize(
+        "data, expected",
+        [
+            # Decimal is deserialized as the raw string
+            [2**63, "<D>9223372036854775808</D>"],
+            [-(2**96) + 1, "<D>-79228162514264337593543950335</D>"],
+            [2**96, "<Db>79228162514264337593543950336</Db>"],
+            [
+                datetime.datetime(2024, 1, 2, 3, 4, 5, 123456),
+                "<DT>2024-01-02T03:04:05.123456</DT>",
+            ],
+            [
+                datetime.datetime(2024, 1, 2, 3, 4, 5, tzinfo=datetime.timezone(datetime.timedelta(hours=10))),
+                "<DT>2024-01-02T03:04:05+10:00</DT>",
+            ],
+            [
+                datetime.datetime(2024, 1, 2, 3, 4, 5, 123456, tzinfo=datetime.timezone.utc),
+                "<DT>2024-01-02T03:04:05.123456Z</DT>",
+            ],
+            [
+                datetime.datetime(2024, 1, 2, 3, 4, 5, tzinfo=datetime.timezone(datetime.timedelta(0))),
+                "<DT>2024-01-02T03:04:05Z</DT>",
+            ],
+            # A zero offset that is not UTC, like London in winter, keeps the offset
+            [
+                datetime.datetime(2024, 1, 2, 3, 4, 5, tzinfo=datetime.timezone(datetime.timedelta(0), "GMT")),
+                "<DT>2024-01-02T03:04:05+00:00</DT>",
+            ],
+        ],
+    )
+    def test_serialize_inferred_tag(self, data: t.Any, expected: str) -> None:
+        actual = Serializer().serialize(data)
+        assert actual is not None
+        assert ET.tostring(actual).decode() == expected
+
+    def test_serialize_dt_string_with_name(self) -> None:
+        actual = Serializer().serialize("2024-01-02T03:04:05Z", ObjectMeta("DT", name="Date"))
+        assert actual is not None
+        assert ET.tostring(actual).decode() == '<DT N="Date">2024-01-02T03:04:05Z</DT>'
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "2024-01-02T03:04:05.1234567",  # Unspecified
+            "2024-01-02T03:04:05.1234567Z",  # Utc
+            "2024-01-02T03:04:05.1234567+10:00",  # Local
+        ],
+    )
+    def test_deserialize_dt_round_trip(self, value: str) -> None:
+        # A DateTime from the server is returned as the raw string, sending it
+        # back keeps the same Kind and the full 100ns precision.
+        serializer = Serializer()
+        actual = serializer.deserialize("<DT>%s</DT>" % value)
+        assert actual == value
+
+        element = serializer.serialize(actual, ObjectMeta("DT"))
+        assert element is not None
+        assert ET.tostring(element).decode() == "<DT>%s</DT>" % value
 
     def test_serialize_to_string_tag(self) -> None:
         serializer = Serializer()
@@ -99,6 +166,7 @@ class TestSerializer:
         assert actual is not None
         actual_xml = ET.tostring(actual).decode()
         assert actual_xml == expected
+        assert list(data.queue) == ["0", "1", "2"]
 
         deserial_actual = serializer.deserialize(actual)
         assert isinstance(deserial_actual, Queue)
@@ -128,6 +196,7 @@ class TestSerializer:
         assert actual is not None
         actual_xml = ET.tostring(actual).decode()
         assert actual_xml == expected
+        assert data == ["0", "1", "2"]
 
         deserial_actual = serializer.deserialize(actual)
         assert deserial_actual == ["2", "1", "0"]
@@ -334,6 +403,25 @@ class TestSerializer:
             ["under_score _x not escaped", "under_score _x not escaped"],
             ["_x000A_", "\n"],
             ["a_x005F_x000A_b", "a_x000A_b"],
+            # The x and hex digits are case insensitive
+            ["_X000a_", "\n"],
+            # Not an escape, the hex digits are invalid or too few/many
+            ["my_xpath_query", "my_xpath_query"],
+            ["_xtest_", "_xtest_"],
+            ["_x004_", "_x004_"],
+            ["_x00410_", "_x00410_"],
+            ["__x0041_", "_A"],
+            ["_x0041__x0042_", "AB"],
+            # Surrogate pair escapes join into the char they represent
+            ["_xD834__xDD1E_", "\U0001d11e"],
+            ["_xd83c__xdf55_ and _xD834_", "\U0001f355 and \ud834"],
+            ["_xDD1E__xD834_", "\udd1e\ud834"],
+            # The 8 hex digit form is not decoded, PowerShell never produces it
+            ["_x0001F355_", "_x0001F355_"],
+            # The escape is matched on chars, not the UTF-16 bytes of other
+            # chars like these CJK chars
+            ["䄀开砀　　　　彁", "䄀开砀　　　　彁"],
+            ["䄀开砀　　　　彁_x000A_", "䄀开砀　　　　彁\n"],
         ],
     )
     def test_deserialize_string_escapes(self, value: str, expected: str) -> None:
@@ -455,3 +543,56 @@ class TestSerializer:
             "Microsoft.Exchange.Data.ObjectId",
             "System.Object",
         ]
+
+    def test_deserialize_ie_list(self) -> None:
+        serializer = Serializer()
+        xml = "<IE><S>0</S><S>1</S><S>2</S></IE>"
+
+        actual = serializer.deserialize(xml)
+        assert actual == ["0", "1", "2"]
+
+    def test_deserialize_ie_list_in_obj(self) -> None:
+        # A System.Object[] is serialized as an Obj wrapped IE list.
+        serializer = Serializer()
+        xml = (
+            '<Obj RefId="0"><TN RefId="0"><T>System.Object[]</T>'
+            "<T>System.Array</T><T>System.Object</T></TN>"
+            "<IE><S>0</S><S>1</S><S>2</S></IE></Obj>"
+        )
+
+        actual = serializer.deserialize(xml)
+        assert actual == ["0", "1", "2"]
+
+    def test_deserialize_ie_list_registers_ref_ids(self) -> None:
+        # Objects inside an IE list must be registered so a later Ref to them
+        # resolves, see https://github.com/jborean93/pypsrp/issues/155
+        serializer = Serializer()
+        xml = """<Obj RefId="0">
+    <TN RefId="0">
+        <T>System.Management.Automation.PSObject</T>
+        <T>System.Object</T>
+    </TN>
+    <Props>
+        <Obj N="Cultures" RefId="17">
+            <TN RefId="17">
+                <T>System.Object[]</T>
+                <T>System.Array</T>
+                <T>System.Object</T>
+            </TN>
+            <IE>
+                <Obj RefId="18">
+                    <TN RefId="18">
+                        <T>System.Globalization.CultureInfo</T>
+                        <T>System.Object</T>
+                    </TN>
+                    <ToString>en-US</ToString>
+                </Obj>
+            </IE>
+        </Obj>
+        <Ref N="UICulture" RefId="18"/>
+    </Props>
+</Obj>"""
+
+        actual = serializer.deserialize(xml)
+        assert str(actual.adapted_properties["UICulture"]) == "en-US"
+        assert str(actual.adapted_properties["Cultures"][0]) == "en-US"
