@@ -45,7 +45,7 @@ kerberos = [
 
 [dependency-groups]
 dev = [
-    "black == 25.11.0",
+    "black==26.10.1",
     "isort == 6.1.0",
     "mypy == 1.19.0",
     "pyspnego[kerberos]",
