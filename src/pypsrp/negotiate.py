@@ -22,7 +22,7 @@ from requests.auth import AuthBase
 # requests depends on. Import it directly so it can be resolved statically.
 from urllib3.response import HTTPResponse
 
-from pypsrp._utils import get_hostname, to_bytes
+from pypsrp._utils import get_hostname
 from pypsrp.exceptions import AuthenticationError
 
 log = logging.getLogger(__name__)
@@ -195,7 +195,7 @@ class HTTPNegotiateAuth(AuthBase):
     @staticmethod
     def _set_auth_token(request: requests.PreparedRequest, token: bytes, auth_provider: str) -> None:
         encoded_token = base64.b64encode(token)
-        auth_header = to_bytes("%s " % auth_provider) + encoded_token
+        auth_header = ("%s " % auth_provider).encode() + encoded_token
         request.headers["Authorization"] = auth_header  # pyright: ignore[reportArgumentType]  # requests accepts bytes
 
     @staticmethod

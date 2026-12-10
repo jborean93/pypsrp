@@ -14,7 +14,6 @@ import uuid
 import warnings
 import xml.etree.ElementTree as ET
 
-from pypsrp._utils import to_string
 from pypsrp.complex_objects import (
     ApartmentState,
     CommandType,
@@ -142,7 +141,7 @@ class Message:
             message_data = ET.tostring(msg, encoding="utf-8", method="xml")
         else:
             message_data = msg
-        log.debug("Packing PSRP message: %s" % to_string(message_data))
+        log.debug("Packing PSRP message: %s" % message_data.decode())
 
         data = struct.pack("<I", self.destination)
         data += struct.pack("<I", self.message_type)
@@ -166,9 +165,9 @@ class Message:
 
         if data[40:43] == b"\xef\xbb\xbf":
             # 40-43 is the UTF-8 BOM which we don't care about
-            message_data = to_string(data[43:])
+            message_data = data[43:].decode()
         else:
-            message_data = to_string(data[40:])
+            message_data = data[40:].decode()
 
         log.debug("Unpacking PSRP message of type %d: %s" % (message_type, message_data))
 

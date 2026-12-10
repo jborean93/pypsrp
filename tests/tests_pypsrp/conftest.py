@@ -12,7 +12,6 @@ import pytest
 import requests.exceptions
 import yaml
 
-from pypsrp._utils import to_bytes, to_string
 from pypsrp.exceptions import AuthenticationError, WinRMTransportError
 from pypsrp.powershell import Fragment
 from pypsrp.wsman import NAMESPACES, WSMan
@@ -156,7 +155,7 @@ class TransportFake:
             # convert all UUID values to the blank UUID
             xml = re.sub(self._uuid_pattern, "00000000-0000-0000-0000-000000000000", xml)
 
-            xml_obj = ET.fromstring(to_bytes(xml))
+            xml_obj = ET.fromstring(xml)
 
             # convert the To hostname in the headers to the generic one
             to_field = xml_obj.find("s:Header/wsa:To", NAMESPACES)
@@ -172,7 +171,7 @@ class TransportFake:
                 for attr_key, attr_value in attributes.items():
                     override_element.attrib[attr_key] = attr_value
         else:
-            xml_obj = ET.fromstring(to_bytes(xml))
+            xml_obj = ET.fromstring(xml)
 
         # PSRP message contain another set of XML messages that have been
         # base64 encoded. We need to strip these out and compare them
@@ -204,7 +203,7 @@ class TransportFake:
             if res_uri is not None and res_uri.startswith(exp_res_uri) and command is not None:
                 command.text = self._generify_fragment(command.text, psrp_fragment_type)
 
-        return to_string(ET.tostring(xml_obj, encoding="utf-8"))
+        return ET.tostring(xml_obj, encoding="utf-8").decode()
 
     def _simplify_namespaces(self, namespaces: t.Any, element: t.Any) -> ET.Element:
         namespaces.update(element.nsmap)

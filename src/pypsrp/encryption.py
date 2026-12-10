@@ -3,7 +3,6 @@ import re
 import struct
 import typing as t
 
-from pypsrp._utils import to_bytes
 from pypsrp.exceptions import WinRMError
 
 log = logging.getLogger(__name__)
@@ -34,7 +33,7 @@ class WinRMEncryption:
             content_type = "multipart/encrypted"
             encrypted_msg = self._wrap_message(message)
 
-        encrypted_msg += to_bytes("%s--\r\n" % self.MIME_BOUNDARY)
+        encrypted_msg += ("%s--\r\n" % self.MIME_BOUNDARY).encode()
 
         log.debug("Created wrapped message of content type %s" % content_type)
         return content_type, encrypted_msg
@@ -44,7 +43,7 @@ class WinRMEncryption:
 
         # Talking to Exchange endpoints gives a non-compliant boundary that has a space between the -- {boundary}, not
         # ideal but we just need to handle it.
-        parts = re.compile(to_bytes(r"--\s*%s\r\n" % re.escape(boundary))).split(message)
+        parts = re.compile((r"--\s*%s\r\n" % re.escape(boundary)).encode()).split(message)
         parts = list(filter(None, parts))
 
         message = b""
@@ -55,7 +54,7 @@ class WinRMEncryption:
             expected_length = int(header.split(b"Length=")[1])
 
             # remove the end MIME block if it exists
-            payload = re.sub(to_bytes(r"--\s*%s--\r\n$") % to_bytes(boundary), b"", payload)
+            payload = re.sub(rb"--\s*%s--\r\n$" % boundary.encode(), b"", payload)
 
             wrapped_data = payload.replace(b"\tContent-Type: application/octet-stream\r\n", b"")
             header_length = struct.unpack("<i", wrapped_data[:4])[0]
@@ -95,4 +94,4 @@ class WinRMEncryption:
                 "",
             ]
         )
-        return to_bytes(payload) + wrapped_data
+        return payload.encode() + wrapped_data

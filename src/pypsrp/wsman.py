@@ -23,7 +23,7 @@ from requests.structures import CaseInsensitiveDict
 from urllib3.util.retry import Retry
 
 from pypsrp import _pool_manager
-from pypsrp._utils import get_hostname, to_string, to_unicode
+from pypsrp._utils import get_hostname
 from pypsrp.encryption import WinRMEncryption
 from pypsrp.exceptions import (
     AuthenticationError,
@@ -950,8 +950,8 @@ class _TransportHTTP:
             )
             boundary = boundary_match.group(1)
             encryption = t.cast(WinRMEncryption, self.encryption)
-            response_content = encryption.unwrap_message(response.content, to_unicode(boundary))
-            response_text = to_string(response_content)
+            response_content = encryption.unwrap_message(response.content, boundary)
+            response_text = response_content.decode()
         else:
             response_content = response.content
             response_text = response.text if response_content else ""
@@ -1141,7 +1141,7 @@ class _TransportHTTP:
 
         # Check if the server is an IPv6 Address, enclose in [] if it is
         try:
-            address = ipaddress.IPv6Address(to_unicode(server))
+            address = ipaddress.IPv6Address(server)
         except ipaddress.AddressValueError:
             pass
         else:
