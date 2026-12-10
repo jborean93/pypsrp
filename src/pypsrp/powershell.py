@@ -1868,11 +1868,22 @@ class Fragment:
         Unlike unpack(), the remaining data is not copied, so this is
         preferred when walking a buffer containing many fragments.
         """
+        data_start = offset + _FRAGMENT_HEADER.size
+        if data_start > len(data):
+            raise FragmentError(
+                "Fragment header at offset %d does not fit in the %d byte(s) remaining" % (offset, len(data) - offset)
+            )
+
         object_id, fragment_id, start_end_byte, length = _FRAGMENT_HEADER.unpack_from(data, offset)
         start = start_end_byte & 0x1 == 0x1
         end = start_end_byte & 0x2 == 0x2
 
-        data_start = offset + _FRAGMENT_HEADER.size
         data_end = data_start + length
+        if data_end > len(data):
+            raise FragmentError(
+                "Fragment declares %d data byte(s) but only %d remain at offset %d"
+                % (length, len(data) - data_start, data_start)
+            )
+
         fragment = Fragment(object_id, fragment_id, data[data_start:data_end], start, end)
         return fragment, data_end

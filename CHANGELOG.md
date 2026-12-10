@@ -3,6 +3,7 @@
 ## 0.10.0 - TBD
 
 * Improved performance of PSRP fragment parsing and reassembly, large messages such as `Client.fetch` output were reassembled in quadratic time
+* Fix a PSRP fragment that declares more data bytes than remain silently truncating its data and dropping the fragments after it, it now raises `FragmentError`
 * Improved performance of CLIXML deserialization by only serializing an element back to XML when needed
 * Improved performance of deserializing strings without any `_xHHHH_` escape sequences
 * Fix `HTTP 413` errors when sending large messages, like `Client.copy`, with CredSSP message encryption over HTTP

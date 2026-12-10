@@ -1730,6 +1730,24 @@ class TestFragmenter:
         assert actual.data == b"abc"
         assert remaining == frag2
 
+    def test_fragment_unpack_from_length_exceeds_data(self) -> None:
+        # A fragment that declares more data bytes than remain in the buffer
+        # must raise FragmentError, not silently truncate its data and drop
+        # any fragments that follow in the same buffer.
+        packed = Fragment(1, 0, b"abc", start=True, end=True).pack()
+        truncated = packed[:-1]
+
+        with pytest.raises(FragmentError) as err:
+            Fragment._unpack_from(truncated, 0)
+        assert str(err.value) == "Fragment declares 3 data byte(s) but only 2 remain at offset 21"
+
+    def test_fragment_unpack_from_short_header(self) -> None:
+        packed = Fragment(1, 0, b"abc", start=True, end=True).pack()
+
+        with pytest.raises(FragmentError) as err:
+            Fragment._unpack_from(packed, len(packed) - 10)
+        assert str(err.value) == "Fragment header at offset 14 does not fit in the 10 byte(s) remaining"
+
     def test_defragment_invalid_frag_id(self) -> None:
         serial = Serializer()
         fragmenter = Fragmenter(70, serial)
