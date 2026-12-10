@@ -3,6 +3,7 @@
 ## 0.10.0 - TBD
 
 * Improved performance of PSRP fragment parsing and reassembly, large messages such as `Client.fetch` output were reassembled in quadratic time
+* Fix a PSRP fragment that declares more data bytes than remain, it now raises `FragmentError`
 * Fix deserialization failing with a `KeyError` when a CLIXML property contains an inline `<IE>` list, like the `UICulture` values SharePoint returns
   * Objects inside an `<IE>` list are now deserialized so later `<Ref>`s to them resolve
   * `System.Object[]` values, which pypsrp itself serializes as `<IE>`, now round trip instead of deserializing to an empty list
