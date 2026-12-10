@@ -221,8 +221,12 @@ class Serializer:
         if unpack_function is not None:
             return unpack_function(self, element)
 
-        # not a primitive object, so try and decode the complex object
-        if type(metadata) is ObjectMeta and metadata.object is None and metadata.tag != "IE":
+        # Not a primitive object, so try and decode the complex object from its
+        # types. A bare container element, like the <DCT> or <IE> in an <Obj>
+        # of a type without metadata, has no types of its own so is decoded
+        # based on its tag. Otherwise it would be returned as an XML string
+        # and any objects inside it would not be registered for a later <Ref>.
+        if type(metadata) is ObjectMeta and metadata.object is None and element.tag not in _CONTAINER_TAGS:
             structures = _TYPE_METADATA
 
             # fallback to GenericComplexObject if no types were defined
@@ -663,6 +667,7 @@ class Serializer:
         # was not wrapped in an <Obj>, or a child of the same name. An <Obj>
         # wrapped list can also use the <IE> form, e.g. a System.Object[] is
         # serialized as <Obj><IE>...</IE></Obj>.
+        entries: ET.Element | None
         if element.tag == list_type:
             entries = element
         else:
@@ -681,7 +686,9 @@ class Serializer:
         element: ET.Element,
     ) -> dict[t.Any, t.Any]:
         dictionary: dict[t.Any, t.Any] = {}
-        entries = element.findall("DCT/En")
+        # The entries are either in the element itself, for a bare <DCT>, or
+        # in the <DCT> child of an <Obj>.
+        entries = element.findall("En" if element.tag == "DCT" else "DCT/En")
         for entry in entries:
             key = entry.find("*[@N='Key']")
             value = entry.find("*[@N='Value']")
@@ -810,6 +817,8 @@ class TaggedValue:
 # Lookup tables used by Serializer, built once at import. deserialize() can
 # set the tag on the metadata it is given, so _TYPE_METADATA holds factories
 # that create new metadata for each lookup rather than shared instances.
+_CONTAINER_TAGS = frozenset(("LST", "IE", "QUE", "STK", "DCT"))
+
 _PACK_FUNCTIONS: dict[str, _PackFunction] = {
     # primitive types
     "S": lambda s, m, d: s._serialize_string(d),

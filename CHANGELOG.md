@@ -4,8 +4,10 @@
 
 * Improved performance of PSRP fragment parsing and reassembly, large messages such as `Client.fetch` output were reassembled in quadratic time
 * Fix a PSRP fragment that declares more data bytes than remain, it now raises `FragmentError`
-* Fix deserialization failing with a `KeyError` when a CLIXML property contains an inline `<IE>` list, like the `UICulture` values SharePoint returns
-  * Objects inside an `<IE>` list are now deserialized so later `<Ref>`s to them resolve
+* Fix deserialization failing with a `KeyError` when a collection of a type pypsrp has no metadata for contains an object that is referenced elsewhere, like the SharePoint `SupportedUICultures` and `UICulture` properties
+  * This affects types such as `[ordered]` dictionaries, `SortedDictionary`, `HashSet`, the generic `Stack<T>` and `Queue<T>`, and enumerables that are not lists, like `Dictionary.ValueCollection`
+  * These are still returned as a `GenericComplexObject` with the entries in `property_sets[0]`, but the entries are now deserialized as a `dict`, `list`, or `Queue` rather than being the raw CLIXML string
+  * This also changes the value of common nested properties that were previously a CLIXML string, like the `Data` of an exception in an error record, the `Modules` of `Get-Process`, and the drive details on `Get-Item` and `Get-ChildItem` output
   * `System.Object[]` values, which pypsrp itself serializes as `<IE>`, now round trip instead of deserializing to an empty list
 * Improved performance of CLIXML deserialization by only serializing an element back to XML when needed
 * Improved performance of deserializing strings without any `_xHHHH_` escape sequences
