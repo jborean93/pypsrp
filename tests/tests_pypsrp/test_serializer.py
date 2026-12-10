@@ -18,6 +18,9 @@ from pypsrp.serializer import Serializer, TaggedValue
 
 from . import assert_xml_diff
 
+# The assembly qualified name suffix PowerShell 5.1 uses for mscorlib types.
+MSCORLIB = "mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089"
+
 
 class TestSerializer:
     @pytest.mark.parametrize(
@@ -596,3 +599,149 @@ class TestSerializer:
         actual = serializer.deserialize(xml)
         assert str(actual.adapted_properties["UICulture"]) == "en-US"
         assert str(actual.adapted_properties["Cultures"][0]) == "en-US"
+
+    def test_deserialize_ie_in_unknown_type_registers_ref_ids(self) -> None:
+        # The shape from https://github.com/jborean93/pypsrp/issues/155, an
+        # enumerable that isn't an IList is serialized as an Obj of its own
+        # type with an IE child. The type is unknown so it becomes a
+        # GenericComplexObject with the entries in property_sets.
+        serializer = Serializer()
+        xml = """<Obj RefId="0">
+    <TN RefId="0">
+        <T>Microsoft.SharePoint.SPWeb</T>
+        <T>System.Object</T>
+    </TN>
+    <Props>
+        <Obj N="SupportedUICultures" RefId="17">
+            <TN RefId="17">
+                <T>System.Collections.Generic.Dictionary`2+ValueCollection[[System.Int32, mscorlib, Version=4.0.0.0,
+                    Culture=neutral, PublicKeyToken=b77a5c561934e089],[System.Globalization.CultureInfo, mscorlib,
+                    Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089]]
+                </T>
+                <T>System.Object</T>
+            </TN>
+            <IE>
+                <Obj RefId="18">
+                    <TN RefId="18">
+                        <T>System.Globalization.CultureInfo</T>
+                        <T>System.Object</T>
+                    </TN>
+                    <ToString>en-US</ToString>
+                    <Props>
+                        <I32 N="LCID">1033</I32>
+                        <S N="Name">en-US</S>
+                        <S N="DisplayName">English (United States)</S>
+                        <S N="IetfLanguageTag">en-US</S>
+                        <S N="ThreeLetterISOLanguageName">eng</S>
+                        <S N="ThreeLetterWindowsLanguageName">ENU</S>
+                        <S N="TwoLetterISOLanguageName">en</S>
+                    </Props>
+                </Obj>
+            </IE>
+            <Props>
+                <I32 N="Count">1</I32>
+            </Props>
+        </Obj>
+        <Ref N="UICulture" RefId="18"/>
+    </Props>
+</Obj>"""
+
+        actual = serializer.deserialize(xml)
+        cultures = actual.adapted_properties["SupportedUICultures"]
+        assert isinstance(cultures, GenericComplexObject)
+        assert cultures.adapted_properties["Count"] == 1
+        assert len(cultures.property_sets) == 1
+        assert [str(c) for c in cultures.property_sets[0]] == ["en-US"]
+        assert actual.adapted_properties["UICulture"] is cultures.property_sets[0][0]
+
+    @pytest.mark.parametrize(
+        "type_name, tag, entries, expected",
+        [
+            (
+                "System.Collections.Specialized.OrderedDictionary",
+                "DCT",
+                '<En><S N="Key">a</S><I32 N="Value">1</I32></En>',
+                {"a": 1},
+            ),
+            (
+                f"System.Collections.Generic.SortedDictionary`2[[System.String, {MSCORLIB}],[System.Int32, {MSCORLIB}]]",
+                "DCT",
+                '<En><S N="Key">a</S><I32 N="Value">1</I32></En>',
+                {"a": 1},
+            ),
+            (
+                f"System.Collections.Generic.Stack`1[[System.Int32, {MSCORLIB}]]",
+                "STK",
+                "<I32>2</I32><I32>1</I32>",
+                [2, 1],
+            ),
+            (
+                f"System.Collections.Generic.Queue`1[[System.Int32, {MSCORLIB}]]",
+                "QUE",
+                "<I32>1</I32><I32>2</I32>",
+                [1, 2],
+            ),
+            (
+                "System.Collections.Specialized.StringCollection",
+                "LST",
+                "<S>x</S>",
+                ["x"],
+            ),
+            (
+                f"System.Collections.Generic.HashSet`1[[System.Int32, {MSCORLIB}]]",
+                "IE",
+                "<I32>1</I32><I32>2</I32>",
+                [1, 2],
+            ),
+        ],
+    )
+    def test_deserialize_container_in_unknown_type(
+        self,
+        type_name: str,
+        tag: str,
+        entries: str,
+        expected: t.Any,
+    ) -> None:
+        # Captured from PowerShell 5.1, a container type without metadata in
+        # pypsrp is a GenericComplexObject with the deserialized entries as the
+        # first property set rather than the raw XML string.
+        serializer = Serializer()
+        xml = '<Obj RefId="0"><TN RefId="0"><T>%s</T><T>System.Object</T></TN><%s>%s</%s></Obj>' % (
+            type_name,
+            tag,
+            entries,
+            tag,
+        )
+
+        actual = serializer.deserialize(xml)
+        assert isinstance(actual, GenericComplexObject)
+        assert actual.types == [type_name, "System.Object"]
+        assert len(actual.property_sets) == 1
+
+        value = actual.property_sets[0]
+        if isinstance(value, Queue):
+            value = list(value.queue)
+        assert value == expected
+
+    def test_deserialize_container_in_unknown_type_registers_ref_ids(self) -> None:
+        # Captured from PowerShell 5.1 for
+        # $o = [pscustomobject]@{ Name = "shared" }; [pscustomobject]@{ D = [ordered]@{ x = $o }; R = $o }
+        serializer = Serializer()
+        xml = (
+            '<Obj RefId="0"><TN RefId="0"><T>System.Management.Automation.PSCustomObject</T><T>System.Object</T>'
+            '</TN><MS><Obj N="D" RefId="1"><TN RefId="1"><T>System.Collections.Specialized.OrderedDictionary</T>'
+            '<T>System.Object</T></TN><DCT><En><S N="Key">x</S><Obj N="Value" RefId="2"><TNRef RefId="0" /><MS>'
+            '<S N="Name">shared</S></MS></Obj></En></DCT></Obj><Ref N="R" RefId="2" /></MS></Obj>'
+        )
+
+        actual = serializer.deserialize(xml)
+        shared = actual.extended_properties["R"]
+        assert shared.extended_properties["Name"] == "shared"
+        assert actual.extended_properties["D"].property_sets[0] == {"x": shared}
+
+    def test_deserialize_dct(self) -> None:
+        serializer = Serializer()
+        xml = '<DCT><En><S N="Key">a</S><I32 N="Value">1</I32></En></DCT>'
+
+        actual = serializer.deserialize(xml)
+        assert actual == {"a": 1}
