@@ -23,6 +23,14 @@
   * The message was encrypted with the old authentication context, it is now resent on a new connection
 * Fix an error closing a `RunspacePool`, `PowerShell` or `WinRS` object in a `with` block replacing the original error raised in that block
   * A `RunspacePool` that fails to close is now set to `Broken`
+* Added the `compression` parameter to `Client.copy` and `Client.fetch` to compress the file while it is transferred
+  * `default` lets pypsrp choose, currently the first block of the file is compressed with Deflate as a trial and the file is sent uncompressed if that did not make it smaller, so already compressed files don't pay the cost
+  * `deflate` always compresses with Deflate and `none` disables compression
+  * Compressible files, like text, transfer 2-2.5x faster
+* `Client.copy` and `Client.fetch` now verify the file with a SHA256 hash rather than SHA1
+* Added the `share_mode` parameter to `Client.fetch` to control what other processes can do with the file while it is fetched, it takes the new `pypsrp.client.FileShare` flags which mirror `System.IO.FileShare`
+  * The default is `FileShare.READ`, the same as before, so fetching a file that is open for writing fails
+  * `FileShare.READ | FileShare.WRITE` fetches a file that is being written to, like a log, this is best effort as the local copy may not match any version of a file that changes while it is fetched
 * Fix `Client.fetch` failing on an empty file
 * `Client.fetch` now reads and sends the file in 1MiB chunks rather than all at once, and writes each chunk locally as it is received
 * Fix `PowerShell.invoke` and `begin_invoke` input handling

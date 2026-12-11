@@ -1,12 +1,18 @@
+import base64
 import hashlib
+import io
 import os
+import random
 import tempfile
+import typing as t
+import zlib
 from collections import OrderedDict
+from unittest.mock import MagicMock
 
 import pytest
 from pytest_mock import MockerFixture
 
-from pypsrp.client import Client
+from pypsrp.client import Client, FileShare, _FetchWriter, _read_copy_input
 from pypsrp.exceptions import WinRMError
 from pypsrp.powershell import PSDataStreams
 from pypsrp.wsman import WSMan
@@ -91,13 +97,31 @@ class TestClient:
         temp_file, path = tempfile.mkstemp()
         try:
             os.write(temp_file, test_string)
-            actual = client.copy(path, "test_file")
+            actual = client.copy(path, "test_file", compression="none")
         finally:
             os.close(temp_file)
             os.remove(path)
 
         # verify the returned object is the full path
         assert actual == "C:\\Users\\vagrant\\Documents\\test_file"
+
+    # Copies that the client compresses aren't recorded here as the Deflate output differs between zlib builds, like
+    # the zlib-ng used by Python 3.14+ on Windows, they are covered by test_integration.py instead.
+
+    @pytest.mark.parametrize("compression", ["", "gzip", "Deflate"])
+    def test_client_copy_invalid_compression(self, compression: str) -> None:
+        with pytest.raises(ValueError, match="Invalid compression '%s'" % compression):
+            Client("").copy("src", "dest", compression=t.cast(t.Any, compression))
+
+    @pytest.mark.parametrize("compression", ["", "gzip", "Deflate"])
+    def test_client_fetch_invalid_compression(self, compression: str) -> None:
+        with pytest.raises(ValueError, match="Invalid compression '%s'" % compression):
+            Client("").fetch("src", "dest", compression=t.cast(t.Any, compression))
+
+    @pytest.mark.parametrize("share_mode", [8, 16, -1, FileShare.READ | 8])
+    def test_client_fetch_invalid_share_mode(self, share_mode: int) -> None:
+        with pytest.raises(ValueError, match="Invalid share_mode"):
+            Client("").fetch("src", "dest", share_mode=t.cast(FileShare, share_mode))
 
     @pytest.mark.parametrize("wsman_conn", [[True, "test_client_copy_file_failure"]], indirect=True)
     def test_client_copy_file_failure(
@@ -106,8 +130,10 @@ class TestClient:
         # set to a hash that is not the actual to verify the script will
         # fail in a hash mismatch scenario
         mock_hash = mocker.MagicMock()
-        mock_hash.return_value.hexdigest.return_value = "c3499c2729730a7f807efb8676a92dcb6f8a3f8f"
-        monkeypatch.setattr(hashlib, "sha1", mock_hash)
+        mock_hash.return_value.hexdigest.return_value = (
+            "c3499c2729730a7f807efb8676a92dcb6f8a3f8fc3499c2729730a7f807efb86"
+        )
+        monkeypatch.setattr(hashlib, "sha256", mock_hash)
 
         client = self._get_client(wsman_conn)
         test_string = b"abcdefghijklmnopqrstuvwxyz"
@@ -119,8 +145,8 @@ class TestClient:
                 client.copy(path, "test_file")
             expected_err = (
                 "Failed to copy file: Transport failure, hash mismatch\r\n"
-                "Actual: 32d10c7b8cf96570ca04ce37f2a19d84240d3a89\r\n"
-                "Expected: c3499c2729730a7f807efb8676a92dcb6f8a3f8f"
+                "Actual: 71c480df93d6ae2f1efad1447c66c9525e316218cf51fc8d9ed832f2daf18b73\r\n"
+                "Expected: c3499c2729730a7f807efb8676a92dcb6f8a3f8fc3499c2729730a7f807efb86"
             )
             assert expected_err in str(err.value)
         finally:
@@ -314,6 +340,49 @@ class TestClient:
     @pytest.mark.parametrize(
         "wsman_conn",
         # file was created with
+        # Set-Content -Path C:\temp\file.txt -Value ("abc`r`n" * 50000)
+        [[False, "test_client_fetch_file_no_compression"]],
+        indirect=True,
+    )
+    def test_client_fetch_file_no_compression(self, wsman_conn: WSMan) -> None:
+        client = self._get_client(wsman_conn)
+
+        temp_file, path = tempfile.mkstemp()
+        os.close(temp_file)
+        os.remove(path)
+        try:
+            client.fetch("C:\\temp\\file.txt", path, compression="none")
+            with open(path, "rb") as fd:
+                assert fd.read() == b"abc\r\n" * 50000 + b"\r\n"
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    @pytest.mark.parametrize(
+        "wsman_conn",
+        # file was created with
+        # Set-Content -Path C:\temp\small.txt -Value "abc"
+        [[False, "test_client_fetch_file_deflate"]],
+        indirect=True,
+    )
+    def test_client_fetch_file_deflate(self, wsman_conn: WSMan) -> None:
+        # The default would send this uncompressed as Deflate makes it bigger.
+        client = self._get_client(wsman_conn)
+
+        temp_file, path = tempfile.mkstemp()
+        os.close(temp_file)
+        os.remove(path)
+        try:
+            client.fetch("C:\\temp\\small.txt", path, compression="deflate")
+            with open(path, "rb") as fd:
+                assert fd.read() == b"abc\r\n"
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    @pytest.mark.parametrize(
+        "wsman_conn",
+        # file was created with
         # Set-Content -Path C:\temp\empty.txt -Value $null -NoNewline
         [[False, "test_client_fetch_file_empty"]],
         indirect=True,
@@ -363,7 +432,7 @@ class TestClient:
         # fail in a hash mismatch scenario
         mock_hash = mocker.MagicMock()
         mock_hash.return_value.hexdigest.return_value = "c3499c2729730a7f807efb8676a92dcb6f8a3f8f"
-        monkeypatch.setattr(hashlib, "sha1", mock_hash)
+        monkeypatch.setattr(hashlib, "sha256", mock_hash)
 
         # file was created with
         # Set-Content -Path C:\temp\file.txt -Value ("abc`r`n" * 5)
@@ -373,7 +442,7 @@ class TestClient:
         assert (
             str(err.value)
             == "Failed to fetch file C:\\temp\\file.txt, hash mismatch\n"
-            + "Source: eec729d9a0fa275513bc44a4cb8d4ee973b81e1a\n"
+            + "Source: 607176964eec19c20931c6531c98404ed906b843e19aa5cf33426c1847e08c8f\n"
             + "Fetched: c3499c2729730a7f807efb8676a92dcb6f8a3f8f"
         )
 
@@ -445,3 +514,88 @@ class TestClient:
 
         actual = Client.sanitise_clixml(clixml)
         assert actual == expected
+
+
+def _decode_copy_input(inputs: list[list[str]], compressed: bool) -> tuple[bytes, str]:
+    values = [v for batch in inputs for v in batch]
+    data = b"".join(base64.b64decode(v) for v in values[:-1])
+    if compressed:
+        data = zlib.decompress(data, -15)
+    return data, base64.b64decode(values[-1]).decode()
+
+
+@pytest.mark.parametrize("size", [0, 1, 99, 100, 101, 200, 201, 1000])
+@pytest.mark.parametrize("content", ["text", "random"])
+@pytest.mark.parametrize("compress", [False, True])
+def test_read_copy_input(size: int, content: str, compress: bool) -> None:
+    buffer_size = 100
+    data = (b"abc" * size)[:size] if content == "text" else random.Random(size).randbytes(size)
+    src = io.BytesIO(data)
+    first_block = src.read(buffer_size)
+    first_output = first_block
+    compressor = None
+    if compress:
+        compressor = zlib.compressobj(6, zlib.DEFLATED, -15)
+        first_output = compressor.compress(first_block) + compressor.flush(zlib.Z_SYNC_FLUSH)
+
+    inputs = list(_read_copy_input(src, first_block, first_output, buffer_size, compressor))
+
+    # Every data input fits in the buffer, only the last one is partial, and it is sent with the hash.
+    chunks = [len(base64.b64decode(batch[0])) for batch in inputs]
+    assert all(c == buffer_size for c in chunks[:-1])
+    assert 0 < chunks[-1] <= buffer_size or (chunks == [0] and not data and not compress)
+    assert all(len(batch) == 1 for batch in inputs[:-1])
+    assert len(inputs[-1]) == 2
+
+    actual, actual_hash = _decode_copy_input(inputs, compress)
+    assert actual == data
+    assert actual_hash == hashlib.sha256(data).hexdigest()
+
+
+def test_fetch_writer_bounds_inflate() -> None:
+    data = b"\x00" * (5 * 1048576)
+    compressor = zlib.compressobj(9, zlib.DEFLATED, -15)
+    compressed = compressor.compress(data) + compressor.flush()
+
+    writes: list[bytes] = []
+    file = MagicMock()
+    file.write.side_effect = writes.append
+    writer = _FetchWriter(file, "src")
+    output: list[t.Any] = ["deflate", base64.b64encode(compressed).decode(), "hash"]
+    writer.write_output(output)
+    writer.finish()
+
+    assert output == ["hash"]
+    assert max(len(w) for w in writes) <= 1048576
+    assert b"".join(writes) == data
+    assert writer.sha256.hexdigest() == hashlib.sha256(data).hexdigest()
+
+
+def test_fetch_writer_raw_streamed() -> None:
+    file = io.BytesIO()
+    writer = _FetchWriter(t.cast(t.BinaryIO, file), "src")
+    output: list[t.Any] = ["raw", base64.b64encode(b"abc").decode()]
+    writer.write_output(output)
+    assert file.getvalue() == b""  # The last output is kept back, it could be the hash.
+
+    output.extend([base64.b64encode(b"def").decode(), "hash"])
+    writer.write_output(output)
+    writer.finish()
+    assert file.getvalue() == b"abcdef"
+    assert output == ["hash"]
+
+
+def test_fetch_writer_incomplete_deflate() -> None:
+    compressor = zlib.compressobj(6, zlib.DEFLATED, -15)
+    compressed = compressor.compress(b"abc" * 100) + compressor.flush(zlib.Z_SYNC_FLUSH)
+
+    writer = _FetchWriter(t.cast(t.BinaryIO, io.BytesIO()), "src")
+    writer.write_output(["deflate", base64.b64encode(compressed).decode(), "hash"])
+    with pytest.raises(WinRMError, match="compressed data was incomplete"):
+        writer.finish()
+
+
+def test_fetch_writer_unknown_format() -> None:
+    writer = _FetchWriter(t.cast(t.BinaryIO, io.BytesIO()), "src")
+    with pytest.raises(WinRMError, match="unknown data format"):
+        writer.write_output(["gzip", "hash"])
