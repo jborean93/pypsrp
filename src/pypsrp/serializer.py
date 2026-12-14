@@ -1,19 +1,31 @@
 # Copyright: (c) 2018, Jordan Borean (@jborean93) <jborean93@gmail.com>
 # MIT License (see LICENSE or https://opensource.org/licenses/MIT)
 
-import base64
-import binascii
+from __future__ import annotations
+
 import collections.abc as c
 import datetime
 import logging
-import re
 import typing as t
 import uuid
+import warnings
 import xml.etree.ElementTree as ET
 from queue import Queue
 
-from cryptography.hazmat.primitives.padding import PKCS7
-
+from pypsrp._clixml import (
+    ClixmlDict,
+    ClixmlList,
+    ClixmlMemberSet,
+    ClixmlNode,
+    ClixmlObject,
+    ClixmlPrimitive,
+    ClixmlValue,
+    SessionCipher,
+    _ClixmlReader,
+    decrypt_secure_string,
+    encrypt_secure_string,
+    write_clixml_element,
+)
 from pypsrp.complex_objects import (
     ApartmentState,
     Color,
@@ -39,6 +51,7 @@ from pypsrp.complex_objects import (
     SessionStateEntryVisibility,
     Size,
     StackMeta,
+    ValueMeta,
 )
 from pypsrp.exceptions import SerializationError
 from pypsrp.messages import (
@@ -51,81 +64,121 @@ from pypsrp.messages import (
 
 log = logging.getLogger(__name__)
 
-_PackFunction = t.Callable[["Serializer", ObjectMeta, t.Any], "ET.Element | str | None"]
-_UnpackFunction = t.Callable[["Serializer", ET.Element], t.Any]
-
-# A string escape sequence _xHHHH_ for a UTF-16 code unit, the x and hex digits
-# are case insensitive like .NET's XmlConvert.DecodeName which PowerShell uses
-# when deserializing a string. DecodeName also accepts an 8 digit code point
-# form but PowerShell never produces it so it is not decoded.
-_STRING_DESERIAL_ESCAPE = re.compile(r"_[Xx]([0-9A-Fa-f]{4})_")
-
-# _x starts an escape sequence so a literal _x or _X is escaped as _x005F_x.
-# MS-PSRP does not state this but the decoder is case insensitive.
-_STRING_SERIAL_ESCAPE_ESCAPE = re.compile("_([Xx])")
-
-# C0, C1, lone surrogates and chars that are a surrogate pair in UTF-16, these
-# are escaped as _xHHHH_ for each UTF-16 code unit.
-_STRING_SERIAL_ESCAPE = re.compile("[\u0000-\u001f\u007f-\u009f\ud800-\udfff\U00010000-\U0010ffff]")
-_SURROGATE = re.compile("[\ud800-\udfff]")
-
 # The largest magnitude a System.Decimal can hold.
 _DECIMAL_MAX = 2**96 - 1
 
 
-def _decode_string_escape(match: re.Match[str]) -> str:
-    return chr(int(match.group(1), 16))
+class _Omitted:
+    """An optional property with no value, it is left out of the object."""
 
 
-def _serialize_datetime(value: t.Any) -> str:
-    if not isinstance(value, datetime.datetime):
-        return str(value)
-
-    # Matches how PowerShell serializes the DateTime Kind. A naive datetime has
-    # no offset and is Unspecified, UTC uses Z and is Utc, any other timezone
-    # uses its offset and is converted to Local by the receiver.
-    if value.tzname() == "UTC" and value.utcoffset() == datetime.timedelta(0):
-        return value.replace(tzinfo=None).isoformat() + "Z"
-
-    return value.isoformat()
+_OMITTED = _Omitted()
 
 
-def _encode_string_escape(match: re.Match[str]) -> str:
-    hex_char = binascii.hexlify(match.group(0).encode("utf-16-be", errors="surrogatepass")).decode().upper()
-    return "".join(["_x%s_" % hex_char[i : i + 4] for i in range(0, len(hex_char), 4)])
+class ValueEncoder(t.Protocol):
+    """Converts the caller facing values of one message to CLIXML nodes.
+
+    A new encoder is created for each message so it can keep state for the
+    message, like returning the same ClixmlObject for a value it has already
+    encoded so it is written as a ``<Ref>``.
+    """
+
+    def to_clixml(
+        self,
+        value: t.Any,
+        slot: ValueMeta,
+    ) -> ClixmlValue:
+        """Convert a value to a CLIXML node.
+
+        :param value: The value to convert, never None as the serializer
+            handles a None value
+        :param slot: The ValueMeta of the property holding the value
+        :return: The CLIXML node of the value
+        """
+        ...
 
 
-def _element_text(element: ET.Element) -> str:
-    # Primitive elements always contain text. A missing value is passed
-    # through as is so malformed data fails the same way it always has.
-    return t.cast(str, element.text)
+class ValueDecoder(t.Protocol):
+    """Converts the CLIXML nodes of one message to caller facing values.
+
+    A new decoder is created for each message. A ``<Ref>`` in the message is
+    read as the same ClixmlObject instance as the object it refers to, the
+    decoder can use the node identity to return the same value for both.
+    """
+
+    def from_clixml(
+        self,
+        node: ClixmlValue,
+        slot: ValueMeta,
+    ) -> t.Any:
+        """Convert a CLIXML node to a value.
+
+        :param node: The CLIXML node of the value
+        :param slot: The ValueMeta of the property holding the value
+        :return: The value
+        """
+        ...
 
 
-def _element_to_string(element: ET.Element, element_string: str | None) -> str:
-    # Returns the original XML string if one was provided, otherwise
-    # serializes the element.
-    if element_string is not None:
-        return element_string
+class ValueCodec(t.Protocol):
+    """Serializes the caller facing values embedded in a PSRP message.
 
-    return ET.tostring(element, encoding="utf-8", method="xml").decode()
+    The Serializer owns the fixed structure of each PSRP message. Wherever a
+    message holds a value that comes from or goes to the caller, marked by a
+    ValueMeta, it calls the codec instead. That is the pipeline input and
+    output, the stream records, command parameters, host call arguments and
+    results and the other values listed on the message classes.
+
+    The codec works with the CLIXML nodes of a value, the encoding of the
+    document like the RefIds and string escaping is done by the serializer.
+    """
+
+    def new_encoder(
+        self,
+        cipher: SessionCipher | None,
+    ) -> ValueEncoder:
+        """Create the encoder for the values in a message being serialized.
+
+        :param cipher: The session key cipher for SecureStrings, None if the
+            key exchange has not happened
+        """
+        ...
+
+    def new_decoder(
+        self,
+        cipher: SessionCipher | None,
+    ) -> ValueDecoder:
+        """Create the decoder for the values in a message being deserialized.
+
+        :param cipher: The session key cipher for SecureStrings, None if the
+            key exchange has not happened
+        """
+        ...
 
 
 class Serializer:
-    def __init__(self) -> None:
-        self.obj_id = 0
-        self.obj: dict[str, t.Any] = {}
-        self.tn_id = 0
-        # Maps both a TN RefId to the type names and a main type name to its RefId
-        self.tn: dict[str, t.Any] = {}
+    def __init__(
+        self,
+        value_codec: ValueCodec | None = None,
+    ) -> None:
+        """
+        Serializes PSRP messages to and from CLIXML.
 
-        self.cipher: t.Any = None
+        The values in a message that come from or go to the caller, marked by
+        ValueMeta, are handed to the value codec. Everything else is the
+        protocol structure of the message.
+
+        :param value_codec: The codec for the caller facing values, defaults
+            to the LegacyValueCodec for this serializer.
+        """
+        # The session key cipher used for SecureStrings.
+        self.cipher: SessionCipher | None = None
+        self.value_codec: ValueCodec = value_codec if value_codec is not None else LegacyValueCodec(self)
 
     def serialize(
         self,
         value: t.Any,
         metadata: ObjectMeta | None = None,
-        parent: ET.Element | None = None,
-        clear: bool = True,
     ) -> ET.Element | None:
         """
         Serializes a raw value or class into an XML Element that can be sent
@@ -134,26 +187,140 @@ class Serializer:
         :param value: The value to serialize
         :param metadata: Any extra metadata to control how to serialize the
             value, if None then the value will be inferred by the type
-        :param parent: Whether to append the element onto a parent element
-        :param clear: Whether to clear the Obj and TN reference map, this
-            should only be True when initially calling serialize
-        :return: The XML Element from the serializied value
+        :return: The XML Element from the serializied value, None if the value
+            is None and the metadata is optional
         """
-        if clear:
-            self._clear()
+        node = _LegacyEncoder(self, self.cipher).encode(value, metadata)
+        if isinstance(node, _Omitted):
+            return None
+
+        return write_clixml_element(node, metadata.name if metadata is not None else None)
+
+    def deserialize(
+        self,
+        element: ET.Element | str,
+        metadata: ObjectMeta | None = None,
+    ) -> t.Any:
+        """
+        Deserializes a CLIXML value.
+
+        :param element: The XML element or string of the value
+        :param metadata: Any extra metadata to control how to deserialize the
+            value, if None then the type is inferred from the XML
+        :return: The deserialized value
+        """
+        try:
+            node = _ClixmlReader().read_node(element)
+        except ET.ParseError as err:
+            log.warning("Failed to parse data '%s' as XML, return raw xml: %s" % (element, str(err)))
+            return element
+
+        return _LegacyDecoder(self, self.cipher).decode(node, metadata)
+
+    def serialize_value(
+        self,
+        value: t.Any,
+        legacy_meta: ObjectMeta | None = None,
+    ) -> ET.Element | None:
+        """
+        Serializes a caller facing value with the value codec as a message of
+        its own, like pipeline input.
+
+        :param value: The value to serialize
+        :param legacy_meta: How the LegacyValueCodec serializes the value
+        :return: The XML element of the value
+        """
+        return self.serialize(value, ValueMeta(legacy_meta=legacy_meta))
+
+    def deserialize_value(
+        self,
+        data: str,
+        legacy_meta: ObjectMeta | None = None,
+    ) -> t.Any:
+        """
+        Deserializes a message that is a caller facing value as a whole, like
+        pipeline output, with the value codec.
+
+        :param data: The XML string of the message
+        :param legacy_meta: How the LegacyValueCodec deserializes the value
+        :return: The deserialized value
+        """
+        return self.deserialize(data, ValueMeta(legacy_meta=legacy_meta))
+
+
+class LegacyValueCodec:
+    def __init__(
+        self,
+        serializer: Serializer,
+    ) -> None:
+        """
+        The value codec for the original pypsrp object model. A value is
+        serialized based on its Python type or ComplexObject definition and
+        deserialized to the matching ComplexObject or a GenericComplexObject.
+
+        The protocol messages are built from the same object model, a
+        serializer using this codec handles the values with the same encoder
+        and decoder as the message around them.
+
+        :param serializer: The serializer the codec belongs to
+        """
+        self._serializer = serializer
+
+    def new_encoder(
+        self,
+        cipher: SessionCipher | None,
+    ) -> ValueEncoder:
+        return _LegacyEncoder(self._serializer, cipher)
+
+    def new_decoder(
+        self,
+        cipher: SessionCipher | None,
+    ) -> ValueDecoder:
+        return _LegacyDecoder(self._serializer, cipher)
+
+
+class _LegacyEncoder:
+    def __init__(
+        self,
+        serializer: Serializer,
+        cipher: SessionCipher | None,
+    ) -> None:
+        # Converts the ComplexObject based messages and values of one message
+        # to CLIXML nodes.
+        self._serializer = serializer
+        self._cipher = cipher
+        self._value_encoder: ValueEncoder | None = None
+
+        # The node of each GenericComplexObject that was encoded. A later
+        # property with the same object is written as a <Ref>, like the
+        # serializer always has, any other value is written again.
+        self._dynamic_objects: dict[int, ClixmlObject] = {}
+
+    def to_clixml(
+        self,
+        value: t.Any,
+        slot: ValueMeta,
+    ) -> ClixmlValue:
+        # The ValueEncoder implementation for the LegacyValueCodec.
+        return t.cast(ClixmlValue, self.encode(value, slot.legacy_meta))
+
+    def encode(
+        self,
+        value: t.Any,
+        metadata: ObjectMeta | None,
+    ) -> ClixmlValue | _Omitted:
+        if isinstance(metadata, ValueMeta):
+            if value is None:
+                return _OMITTED if metadata.optional else None
+
+            return self._get_value_encoder().to_clixml(value, metadata)
 
         if isinstance(value, ET.Element):
-            value_element = t.cast(ET.Element, value)
-            if metadata is not None and metadata.name is not None:
-                value_element.attrib["N"] = metadata.name
+            # A value serialized by the caller, i.e. RunspacePool.serialize().
+            # It is read so it can be written as part of this message with
+            # RefIds that do not conflict.
+            return t.cast(ClixmlValue, _ClixmlReader().read_node(value))
 
-            if parent is not None:
-                parent.append(value_element)
-
-            return value_element
-
-        # The metadata may be shared, so the resolved tag is kept locally rather
-        # than being set on the metadata.
         metadata = metadata or ObjectMeta()
         tag = metadata.tag
         if tag == "*":
@@ -161,327 +328,148 @@ class Serializer:
                 tag = value.tag
                 value = value.value
             else:
-                tag = self._get_tag_from_value(value)
+                tag = _get_tag_from_value(value)
 
         pack_function = _PACK_FUNCTIONS[tag]
 
         if value is None:
-            if metadata.optional:
-                return None
-            element = ET.Element("Nil")
-        else:
-            element_value = pack_function(self, metadata, value)
-            if isinstance(element_value, str):
-                element = ET.Element(tag)
-                element.text = element_value
-            else:
-                element = t.cast(ET.Element, element_value)
+            return _OMITTED if metadata.optional else None
 
-        if metadata.name is not None:
-            element.attrib["N"] = metadata.name
+        return pack_function(self, metadata, value)
 
-        if parent is not None:
-            parent.append(element)
+    def _get_value_encoder(self) -> ValueEncoder:
+        if isinstance(self._serializer.value_codec, LegacyValueCodec):
+            return self
 
-        return element
+        if self._value_encoder is None:
+            self._value_encoder = self._serializer.value_codec.new_encoder(self._cipher)
+        return self._value_encoder
 
-    def deserialize(
-        self,
-        element: ET.Element | str,
-        metadata: ObjectMeta | None = None,
-        clear: bool = True,
-    ) -> t.Any:
-        if clear:
-            self._clear()
-
-        # The XML string is only needed for a few code paths. Producing it
-        # with ET.tostring is expensive, so it is only done when required.
-        element_string: str | None = None
-        if isinstance(element, str):
-            element_string = element
-            try:
-                element = ET.fromstring(element)
-            except ET.ParseError as err:
-                log.warning("Failed to parse data '%s' as XML, return raw xml: %s" % (element_string, str(err)))
-                return element_string
-
-        # Unlike serialize(), the resolved tag is set on the metadata. List
-        # entries share the list's value metadata so an entry can affect how
-        # later entries are deserialized. Host method call args rely on this,
-        # e.g. the ProgressRecord in WriteProgress is returned as an XML string.
-        metadata = metadata or ObjectMeta()
-        if metadata.tag == "*":
-            metadata.tag = element.tag
-
-        # get the object types so we store the TN Ref ids for later use
-        obj_types = self._get_types_from_obj(element)
-
-        # check if it is a primitive object
-        unpack_function = _UNPACK_FUNCTIONS.get(element.tag)
-        if unpack_function is not None:
-            return unpack_function(self, element)
-
-        # Not a primitive object, so try and decode the complex object from its
-        # types. A bare container element, like the <DCT> or <IE> in an <Obj>
-        # of a type without metadata, has no types of its own so is decoded
-        # based on its tag. Otherwise it would be returned as an XML string
-        # and any objects inside it would not be registered for a later <Ref>.
-        if type(metadata) is ObjectMeta and metadata.object is None and element.tag not in _CONTAINER_TAGS:
-            structures = _TYPE_METADATA
-
-            # fallback to GenericComplexObject if no types were defined
-            if metadata.tag == "Obj" and len(obj_types) == 0:
-                obj_types = ["System.Object"]
-
-            metadata = None
-            for obj_type in obj_types:
-                if obj_type.startswith("Deserialized.System."):
-                    obj_type = obj_type[13:]
-
-                is_list = False
-                if obj_type.endswith("[]"):
-                    obj_type = obj_type[0:-2]
-                    is_list = True
-                elif obj_type.startswith("System.Collections.Generic.List`1[["):
-                    list_info = obj_type[35:-1]
-                    obj_type = list_info.split(",")[0]
-                    is_list = True
-                elif obj_type.startswith("System.Collections.ObjectModel.Collection`1[["):
-                    list_info = obj_type[45:-1]
-                    obj_type = list_info.split(",")[0]
-                    is_list = True
-                elif obj_type.startswith("System.Collections.ObjectModel.ReadOnlyCollection`1[["):
-                    list_info = obj_type[53:-1]
-                    obj_type = list_info.split(",")[0]
-                    is_list = True
-                elif obj_type.startswith("System.Collections.Generic.Dictionary`2[["):
-                    dict_meta = obj_type[41:-2].split("],[")
-                    key_type = structures.get(dict_meta[0].split(",")[0], ObjectMeta)()
-                    value_type = structures.get(dict_meta[1].split(",")[0], ObjectMeta)()
-                    metadata = DictionaryMeta(dict_key_meta=key_type, dict_value_meta=value_type)
-                    break
-
-                meta_factory = structures.get(obj_type)
-                if meta_factory is not None:
-                    metadata = meta_factory()
-                    if is_list:
-                        metadata = ListMeta(list_value_meta=metadata)
-                    break
-
-        # we were unable to find the complex object type so just return the
-        # element
-        obj: t.Any
-        if metadata is None:
-            obj = element_string = _element_to_string(element, element_string)
-        elif metadata.tag == "Obj":
-            obj = self._deserialize_obj(element, metadata)
-        elif metadata.tag == "ObjDynamic":
-            obj = self._deserialize_dynamic_obj(element, metadata)
-        elif metadata.tag in ["LST", "IE"]:
-            obj = self._deserialize_lst(element, metadata)
-        elif metadata.tag == "QUE":
-            obj = self._deserialize_que(element)
-        elif metadata.tag == "STK":
-            obj = self._deserialize_stk(element)
-        elif metadata.tag == "DCT":
-            obj = self._deserialize_dct(element)
-        else:
-            log.warning("Unknown metadata tag type '%s', failed to deserialize object", metadata.tag)
-            obj = element_string = _element_to_string(element, element_string)
-
-        if element.tag == "Obj":
-            self.obj[element.attrib["RefId"]] = obj
-
-        if isinstance(obj, ComplexObject):
-            obj._xml = _element_to_string(element, element_string)
-
-        return obj
-
-    def _get_tag_from_value(
+    def _encode_property(
         self,
         value: t.Any,
-    ) -> str:
-        # Get's the XML tag based on the value type, this is a simple list
-        # and explicit tagging is recommended.
+        metadata: ObjectMeta,
+    ) -> ClixmlValue | _Omitted:
+        if isinstance(value, GenericComplexObject):
+            existing = self._dynamic_objects.get(id(value))
+            if existing is not None:
+                return existing
 
-        value_type = t.cast("type[t.Any]", type(value))
-        if value_type is int:
-            # The first type that fits, like PowerShell does for a literal.
-            if -0x80000000 <= value <= 0x7FFFFFFF:
-                return "I32"
-            elif -0x8000000000000000 <= value <= 0x7FFFFFFFFFFFFFFF:
-                return "I64"
-            elif abs(value) <= _DECIMAL_MAX:
-                return "D"
-            else:
-                return "Db"
-        elif value_type is bool:
-            return "B"
-        elif value_type is float:
-            return "Db"
-        elif value_type is str:
-            return "S"
-        elif value_type is bytes:
-            # This will only occur in Python 3 as a byte string in Python 2 is
-            # a str. If users on that platform want a BA then they need to
-            # explicitly set the metadata themselves
-            return "BA"
-        elif value_type is uuid.UUID:
-            return "G"
-        elif isinstance(value, datetime.datetime):
-            return "DT"
-        elif value_type is list:
-            return "LST"
-        elif value_type is dict:
-            return "DCT"
-        elif isinstance(value, Queue):
-            return "QUE"
-        elif isinstance(value, GenericComplexObject):
-            return "ObjDynamic"
-        elif isinstance(value, ComplexObject):
-            return "Obj"
-        else:
-            # catch all, this probably isn't right but will not throw an
-            # error
-            return "S"
+        return self.encode(value, metadata)
 
-    def _serialize_obj(
+    def _encode_primitive(
+        self,
+        tag: str,
+        value: t.Any,
+    ) -> ClixmlPrimitive:
+        return ClixmlPrimitive(tag, value)
+
+    def _encode_secure_string(
+        self,
+        value: str,
+    ) -> ClixmlPrimitive:
+        return ClixmlPrimitive("SS", encrypt_secure_string(self._cipher, value))
+
+    def _encode_obj(
         self,
         _metadata: ObjectMeta,
-        value: t.Any,
-    ) -> ET.Element:
-        obj = ET.Element("Obj", RefId=self._get_obj_id())
-
-        if len(value._types) > 0:
-            self._create_tn(obj, value._types)
-
-        to_string_value = value._to_string
-        if to_string_value is not None:
-            ET.SubElement(obj, "ToString").text = self._serialize_string(to_string_value)
+        value: ComplexObject,
+    ) -> ClixmlObject:
+        node = ClixmlObject(type_names=list(value._types), to_string=value._to_string)
 
         for attr, property_meta in value._property_sets:
-            attr_value = getattr(value, attr)
-            self._create_obj(obj, attr_value, meta=property_meta)
+            base = self._encode_property(getattr(value, attr), property_meta)
+            if not isinstance(base, _Omitted):
+                node.base = base
 
-        def serialize_prop(parent: str, properties: tuple[tuple[str, ObjectMeta], ...]) -> None:
-            if len(properties) == 0:
-                return
-            parent_et = ET.SubElement(obj, parent)
+        for properties, members in [
+            (value._extended_properties, node.extended),
+            (value._adapted_properties, node.adapted),
+        ]:
             for attr, property_meta in properties:
-                attr_value = getattr(value, attr)
-                self._create_obj(parent_et, attr_value, meta=property_meta)
+                if property_meta.name is None:
+                    raise SerializationError(
+                        "Cannot serialize property '%s' of %s without a name" % (attr, type(value).__name__)
+                    )
 
-        serialize_prop("MS", value._extended_properties)
-        serialize_prop("Props", value._adapted_properties)
+                prop_value = self._encode_property(getattr(value, attr), property_meta)
+                if not isinstance(prop_value, _Omitted):
+                    members[property_meta.name] = prop_value
 
-        return obj
+        return node
 
-    def _serialize_dynamic_obj(
+    def _encode_dynamic_obj(
         self,
         _metadata: ObjectMeta,
-        value: t.Any,
-    ) -> ET.Element:
-        obj = ET.Element("Obj", RefId=self._get_obj_id())
-        self.obj[obj.attrib["RefId"]] = value
+        value: GenericComplexObject,
+    ) -> ClixmlObject:
+        node = ClixmlObject(type_names=list(value.types), to_string=value.to_string)
+        self._dynamic_objects.setdefault(id(value), node)
 
-        if len(value.types) > 0:
-            self._create_tn(obj, value.types)
-
-        if value.to_string is not None:
-            ET.SubElement(obj, "ToString").text = self._serialize_string(value.to_string)
+        if len(value.property_sets) > 1:
+            raise SerializationError(
+                "A GenericComplexObject can only have 1 property_sets entry, PowerShell only reads one base value"
+            )
 
         for prop in value.property_sets:
-            self._create_obj(obj, prop)
+            node.base = t.cast("ClixmlPrimitive | ClixmlObject | None", self._encode_property(prop, ObjectMeta()))
 
-        def set_properties(element: str, prop_name: str) -> None:
-            prop_keys = list(getattr(value, prop_name).keys())
-            if len(prop_keys) == 0:
-                return
+        for properties, members in [
+            (value.extended_properties, node.extended),
+            (value.adapted_properties, node.adapted),
+        ]:
+            for key in sorted(properties.keys()):
+                members[key] = t.cast(ClixmlValue, self._encode_property(properties[key], ObjectMeta(name=key)))
 
-            parent = ET.SubElement(obj, element)
-            prop_keys.sort()
-            for key in prop_keys:
-                prop = getattr(value, prop_name)[key]
-                self._create_obj(parent, prop, key=key)
+        return node
 
-        set_properties("MS", "extended_properties")
-        set_properties("Props", "adapted_properties")
+    def _encode_list(
+        self,
+        metadata: ObjectMeta,
+        values: c.Iterable[t.Any],
+        tag: str = "LST",
+        meta_type: type[ListMeta] = ListMeta,
+    ) -> ClixmlObject:
+        if not isinstance(metadata, meta_type):
+            metadata = meta_type(name=metadata.name, optional=metadata.optional)
+        list_meta = metadata
 
-        return obj
+        items: list[ClixmlValue] = []
+        for value in values:
+            item = self.encode(value, list_meta.list_value_meta)
+            if not isinstance(item, _Omitted):
+                items.append(item)
 
-    def _serialize_que(
+        return ClixmlObject(type_names=list(list_meta.list_types), base=ClixmlList(tag, items))
+
+    def _encode_que(
         self,
         metadata: ObjectMeta,
         values: Queue[t.Any],
-    ) -> ET.Element:
-        obj = ET.Element("Obj", RefId=self._get_obj_id())
-        if not isinstance(metadata, QueueMeta):
-            metadata = QueueMeta(name=metadata.name, optional=metadata.optional)
-        self._create_tn(obj, metadata.list_types)
-
-        que = ET.SubElement(obj, "QUE")
+    ) -> ClixmlObject:
         # Copy the entries rather than calling get() which empties the
         # caller's queue.
         with values.mutex:
             entries = list(values.queue)
 
-        for value in entries:
-            self.serialize(value, metadata.list_value_meta, parent=que, clear=False)
+        return self._encode_list(metadata, entries, tag="QUE", meta_type=QueueMeta)
 
-        return obj
-
-    def _serialize_stk(
+    def _encode_stk(
         self,
         metadata: ObjectMeta,
         values: list[t.Any],
-    ) -> ET.Element:
-        # The STK tag is only set by a StackMeta
-        metadata = t.cast(StackMeta, metadata)
-        obj = ET.Element("Obj", RefId=self._get_obj_id())
-        self._create_tn(obj, metadata.list_types)
+    ) -> ClixmlObject:
+        # The STK tag is only set by a StackMeta. The last entry is the top of
+        # the stack and is serialized first.
+        return self._encode_list(metadata, list(reversed(values)), tag="STK", meta_type=StackMeta)
 
-        stk = ET.SubElement(obj, "STK")
-        # The last entry is the top of the stack and is serialized first.
-        for value in reversed(values):
-            self.serialize(value, metadata.list_value_meta, parent=stk, clear=False)
-
-        return obj
-
-    def _serialize_ie(
-        self,
-        metadata: ObjectMeta,
-        values: c.Iterable[t.Any],
-    ) -> ET.Element:
-        return self._serialize_lst(metadata, values, tag="IE")
-
-    def _serialize_lst(
-        self,
-        metadata: ObjectMeta,
-        values: c.Iterable[t.Any],
-        tag: str = "LST",
-    ) -> ET.Element:
-        obj = ET.Element("Obj", RefId=self._get_obj_id())
-        if not isinstance(metadata, ListMeta):
-            metadata = ListMeta(name=metadata.name, optional=metadata.optional)
-        self._create_tn(obj, metadata.list_types)
-
-        lst = ET.SubElement(obj, tag)
-        for value in iter(values):
-            self.serialize(value, metadata.list_value_meta, parent=lst, clear=False)
-
-        return obj
-
-    def _serialize_dct(
+    def _encode_dct(
         self,
         metadata: ObjectMeta,
         values: dict[t.Any, t.Any] | tuple[tuple[t.Any, t.Any], ...],
-    ) -> ET.Element:
-        obj = ET.Element("Obj", RefId=self._get_obj_id())
+    ) -> ClixmlObject:
         if not isinstance(metadata, DictionaryMeta):
             metadata = DictionaryMeta(name=metadata.name, optional=metadata.optional)
-        self._create_tn(obj, metadata.dict_types)
-
-        dct = ET.SubElement(obj, "DCT")
 
         # allow dicts to be defined as a tuple so that the order is kept
         iterator: c.Iterable[tuple[t.Any, t.Any]]
@@ -490,318 +478,437 @@ class Serializer:
         else:
             iterator = values.items()
 
+        dct = ClixmlDict()
         for key, value in iterator:
-            en = ET.SubElement(dct, "En")
-            self.serialize(key, metadata.dict_key_meta, parent=en, clear=False)
-            self.serialize(value, metadata.dict_value_meta, parent=en, clear=False)
+            key_node = self.encode(key, metadata.dict_key_meta)
+            value_node = self.encode(value, metadata.dict_value_meta)
+            dct.entries.append(
+                (
+                    None if isinstance(key_node, _Omitted) else key_node,
+                    None if isinstance(value_node, _Omitted) else value_node,
+                )
+            )
 
-        return obj
+        return ClixmlObject(type_names=list(metadata.dict_types), base=dct)
 
-    def _serialize_string(
+
+class _LegacyDecoder:
+    def __init__(
         self,
-        value: str | None,
-    ) -> str | None:
-        if value is None:
+        serializer: Serializer,
+        cipher: SessionCipher | None,
+    ) -> None:
+        # Converts the CLIXML nodes of one message to the ComplexObject based
+        # messages and values.
+        self._serializer = serializer
+        self._cipher = cipher
+        self._value_decoder: ValueDecoder | None = None
+
+        # The value decoded from each object node. A <Ref> is read as the same
+        # node so it resolves to the same value.
+        self._objects: dict[int, t.Any] = {}
+        self._decoding: set[int] = set()
+
+    def from_clixml(
+        self,
+        node: ClixmlValue,
+        slot: ValueMeta,
+    ) -> t.Any:
+        # The ValueDecoder implementation for the LegacyValueCodec.
+        meta = slot.legacy_meta
+        is_untyped_message = (
+            isinstance(node, ClixmlObject)
+            and isinstance(node._source, str)
+            and type(meta) is ObjectMeta
+            and meta.object is None
+        )
+        if not is_untyped_message:
+            return self.decode(node, meta)
+
+        # An untyped value that is the whole message, i.e. pipeline output,
+        # falls back to a GenericComplexObject if it fails to deserialize as
+        # a known object.
+        try:
+            return self.decode(node, meta)
+        except SerializationError as err:
+            warnings.warn("Failed to deserialize msg, trying to deserialize as generic complex object: %s" % str(err))
+            self._objects = {}
+            self._decoding = set()
+            return self.decode(node, ObjectMeta("ObjDynamic", object=GenericComplexObject))
+
+    def decode(
+        self,
+        node: ClixmlNode,
+        metadata: ObjectMeta | None,
+    ) -> t.Any:
+        if isinstance(metadata, ValueMeta):
+            return self._get_value_decoder().from_clixml(t.cast(ClixmlValue, node), metadata)
+
+        if isinstance(node, ClixmlObject):
+            node_id = id(node)
+            if node_id in self._objects:
+                return self._objects[node_id]
+
+            if node_id in self._decoding:
+                raise SerializationError("Cannot deserialize an object that contains a reference to itself")
+
+            self._decoding.add(node_id)
+            try:
+                return self._decode(node, metadata)
+            finally:
+                self._decoding.discard(node_id)
+
+        return self._decode(node, metadata)
+
+    def _decode(
+        self,
+        node: ClixmlNode,
+        metadata: ObjectMeta | None,
+    ) -> t.Any:
+        node_tag = _node_tag(node)
+
+        # The resolved tag is set on the metadata. List entries share the
+        # list's value metadata so an entry can affect how later entries are
+        # deserialized. Host method call args rely on this.
+        metadata = metadata or ObjectMeta()
+        if metadata.tag == "*":
+            metadata.tag = node_tag
+
+        if node is None:
             return None
 
-        # Escape a literal _x first so it is not read as an escape sequence.
-        string_value = value
-        if "_" in string_value:
-            string_value = _STRING_SERIAL_ESCAPE_ESCAPE.sub("_x005F_\\1", string_value)
+        elif isinstance(node, ClixmlPrimitive):
+            return self._decode_primitive(node)
 
-        # Printable ASCII strings cannot contain any of the control or
-        # surrogate pair characters that need encoding, this is a lot faster
-        # than scanning with the regex.
-        if not (string_value.isascii() and string_value.isprintable()):
-            string_value = _STRING_SERIAL_ESCAPE.sub(_encode_string_escape, string_value)
+        obj_types = node.type_names if isinstance(node, ClixmlObject) else []
 
-        return string_value
+        # Not a primitive object, so try and decode the complex object from its
+        # types. A bare container, like the <DCT> or <IE> of an <Obj> of a type
+        # without metadata, has no types of its own so is decoded based on its
+        # tag.
+        resolved_meta: ObjectMeta | None = metadata
+        if type(metadata) is ObjectMeta and metadata.object is None and node_tag not in _CONTAINER_TAGS:
+            # fallback to GenericComplexObject if no types were defined
+            if metadata.tag == "Obj" and len(obj_types) == 0:
+                obj_types = ["System.Object"]
 
-    def _serialize_secure_string(
+            resolved_meta = _get_type_metadata(obj_types)
+
+        # we were unable to find the complex object type so just return the
+        # XML
+        obj: t.Any
+        if resolved_meta is None:
+            obj = _node_xml(node)
+        elif resolved_meta.tag in ["Obj", "ObjDynamic"] and not isinstance(node, ClixmlObject):
+            raise SerializationError("Cannot deserialize a CLIXML %s as an object" % node_tag)
+        elif resolved_meta.tag == "Obj":
+            obj = self._decode_obj(t.cast(ClixmlObject, node), resolved_meta)
+        elif resolved_meta.tag == "ObjDynamic":
+            obj = self._decode_dynamic_obj(t.cast(ClixmlObject, node), resolved_meta)
+        elif resolved_meta.tag in ["LST", "IE"]:
+            obj = self._decode_lst(node, resolved_meta)
+        elif resolved_meta.tag == "QUE":
+            obj = self._decode_que(node)
+        elif resolved_meta.tag == "STK":
+            obj = self._decode_stk(node)
+        elif resolved_meta.tag == "DCT":
+            obj = self._decode_dct(node)
+        else:
+            log.warning("Unknown metadata tag type '%s', failed to deserialize object", resolved_meta.tag)
+            obj = _node_xml(node)
+
+        if isinstance(node, ClixmlObject):
+            self._objects[id(node)] = obj
+
+        if isinstance(obj, ComplexObject):
+            obj._xml = _node_xml(node)
+
+        return obj
+
+    def _get_value_decoder(self) -> ValueDecoder:
+        if isinstance(self._serializer.value_codec, LegacyValueCodec):
+            return self
+
+        if self._value_decoder is None:
+            self._value_decoder = self._serializer.value_codec.new_decoder(self._cipher)
+        return self._value_decoder
+
+    def _decode_primitive(
         self,
-        value: str,
-    ) -> str:
-        if self.cipher is None:
-            raise SerializationError("Cannot generate secure string as cipher is not initialised")
+        node: ClixmlPrimitive,
+    ) -> t.Any:
+        tag = node.tag
+        if tag == "D":
+            # The decimal has always been returned as its string.
+            return format(node.value, "f")
 
-        # convert the string to a UTF-16 byte string as that is what is
-        # expected in Windows.
-        string_bytes = value.encode("utf-16-le")
+        elif tag == "SS":
+            if self._cipher is None:
+                # cipher is not set up so we can't decrypt the string, just
+                # return the raw element
+                return write_clixml_element(node)
+            return decrypt_secure_string(self._cipher, node.value)
 
-        padder = PKCS7(self.cipher.algorithm.block_size).padder()
-        padded_data = padder.update(string_bytes) + padder.finalize()
+        elif tag == "PR":
+            # A ProgressRecord has no metadata, it has always been returned as
+            # its XML string.
+            return _node_xml(node)
 
-        encryptor = self.cipher.encryptor()
-        ss_value = encryptor.update(padded_data) + encryptor.finalize()
-        ss_string = base64.b64encode(ss_value).decode()
+        return node.value
 
-        return ss_string
-
-    def _deserialize_obj(
+    def _decode_obj(
         self,
-        element: ET.Element,
+        node: ClixmlObject,
         metadata: ObjectMeta,
     ) -> t.Any:
-        obj = metadata.object()
-        self.obj[element.attrib["RefId"]] = obj
+        obj: t.Any = t.cast(t.Callable[[], t.Any], metadata.object)()
+        self._objects[id(node)] = obj
 
-        to_string_value = element.find("ToString")
-        if to_string_value is not None:
-            obj._to_string = self._deserialize_string(to_string_value.text)
+        if node.to_string is not None:
+            obj._to_string = node.to_string
 
-        def deserialize_property(prop_tag: str, properties: tuple[tuple[str, ObjectMeta], ...]) -> None:
+        base_members: list[tuple[str | None, ClixmlValue | ClixmlMemberSet]] = []
+        if node.base is not None:
+            base_members.append((None, t.cast(ClixmlValue, node.base)))
+
+        for members, properties in [
+            (base_members, obj._property_sets),
+            (list(node.adapted.items()), obj._adapted_properties),
+            (list(node.extended.items()), obj._extended_properties),
+        ]:
             for attr, property_meta in properties:
-                property_name = "Unknown"
-                property_filter = ""
-                if property_meta.name is not None:
-                    property_name = property_meta.name
-                    property_filter = "[@N='%s']" % property_meta.name
-
-                tags = [property_meta.tag]
-                # The below tags are actually seen as Obj in the parent element
-                if property_meta.tag in ["DCT", "LST", "IE", "QUE", "STK", "ObjDynamic"]:
-                    tags = ["Obj", "Ref"]
-
-                val = None
-                for tag in tags:
-                    val = element.find("%s%s%s" % (prop_tag, tag, property_filter))
-                    if val is not None:
-                        break
-
-                if val is None and not property_meta.optional:
-                    val = element.find("%sNil%s" % (prop_tag, property_filter))
-                    if val is None:
-                        obj_name = str(obj) if obj._to_string is not None else "Unknown"
-                        err_msg = "Mandatory return value for '%s' was not found on object %s" % (
-                            property_name,
-                            obj_name,
-                        )
-                        raise SerializationError(err_msg)
-                    val = None
-                elif val is not None:
-                    val = self.deserialize(val, property_meta, clear=False)
-
-                setattr(obj, attr, val)
-
-        deserialize_property("", obj._property_sets)
-        deserialize_property("Props/", obj._adapted_properties)
-        deserialize_property("MS/", obj._extended_properties)
+                setattr(obj, attr, self._decode_property(obj, members, property_meta))
 
         return obj
 
-    def _deserialize_dynamic_obj(
+    def _decode_property(
         self,
-        element: ET.Element,
+        obj: ComplexObject,
+        members: c.Sequence[tuple[str | None, ClixmlValue | ClixmlMemberSet]],
         metadata: ObjectMeta,
     ) -> t.Any:
-        obj = metadata.object()
-        self.obj[element.attrib["RefId"]] = obj
+        def is_named(name: str | None) -> bool:
+            return metadata.name is None or name == metadata.name
 
-        for obj_property in element:
-            if obj_property.tag == "TN":
-                for obj_type in obj_property:
-                    obj.types.append(obj_type.text)
-                self.tn[obj_property.attrib["RefId"]] = obj.types
-            elif obj_property.tag == "TNRef":
-                obj.types = self.tn[obj_property.attrib["RefId"]]
-            elif obj_property.tag == "Props":
-                for adapted_property in obj_property:
-                    key = adapted_property.attrib["N"]
-                    value = self.deserialize(adapted_property, clear=False)
-                    obj.adapted_properties[key] = value
-            elif obj_property.tag == "MS":
-                for extended_property in obj_property:
-                    key = extended_property.attrib["N"]
-                    value = self.deserialize(extended_property, clear=False)
-                    obj.extended_properties[key] = value
-            elif obj_property.tag == "ToString":
-                value = self.deserialize(obj_property, clear=False)
-                obj.to_string = value
-            else:
-                value = self.deserialize(obj_property, clear=False)
-                obj.property_sets.append(value)
+        for name, member in members:
+            if is_named(name) and _tag_matches(member, metadata.tag):
+                return self.decode(member, metadata)
+
+        if not metadata.optional and not any(is_named(name) and member is None for name, member in members):
+            property_name = metadata.name if metadata.name is not None else "Unknown"
+            obj_name = str(obj) if obj._to_string is not None else "Unknown"
+            raise SerializationError(
+                "Mandatory return value for '%s' was not found on object %s" % (property_name, obj_name)
+            )
+
+        return None
+
+    def _decode_dynamic_obj(
+        self,
+        node: ClixmlObject,
+        metadata: ObjectMeta,
+    ) -> t.Any:
+        obj = t.cast(GenericComplexObject, t.cast(t.Callable[[], t.Any], metadata.object)())
+        self._objects[id(node)] = obj
+
+        obj.types = list(node.type_names)
+        obj.to_string = node.to_string
+
+        if node.base is not None:
+            obj.property_sets.append(self.decode(node.base, None))
+
+        for key, value in node.adapted.items():
+            obj.adapted_properties[key] = self.decode(value, None)
+
+        for key, member in node.extended.items():
+            obj.extended_properties[key] = self.decode(member, None)
 
         return obj
 
-    def _deserialize_lst(
+    def _decode_lst(
         self,
-        element: ET.Element,
-        metadata: ObjectMeta | None = None,
+        node: ClixmlNode,
+        metadata: ObjectMeta,
     ) -> list[t.Any]:
         value_meta = getattr(metadata, "list_value_meta", None)
 
-        # A bare <IE> element is the list itself, any other element, like the
-        # <Obj> wrapper of a typed list, contains the list as a child.
-        list_type = element.tag if element.tag in ["LST", "IE"] else "LST"
-        list_value = list(self._deserialize_list_values(element, list_type, value_meta=value_meta))
+        # A bare <IE> is the list itself, an <Obj> contains the list.
+        list_type = node.tag if isinstance(node, ClixmlList) and node.tag in ["LST", "IE"] else "LST"
+        return [self.decode(entry, value_meta) for entry in _list_entries(node, list_type)]
 
-        return list_value
-
-    def _deserialize_que(
+    def _decode_que(
         self,
-        element: ET.Element,
+        node: ClixmlNode,
     ) -> Queue[t.Any]:
         queue: Queue[t.Any] = Queue()
-
-        for entry in self._deserialize_list_values(element, "QUE"):
-            queue.put(entry)
+        for entry in _list_entries(node, "QUE"):
+            queue.put(self.decode(entry, None))
 
         return queue
 
-    def _deserialize_stk(
+    def _decode_stk(
         self,
-        element: ET.Element,
+        node: ClixmlNode,
     ) -> list[t.Any]:
         # no native Stack object in Python so just use a list
-        stack = list(self._deserialize_list_values(element, "STK"))
+        return [self.decode(entry, None) for entry in _list_entries(node, "STK")]
 
-        return stack
-
-    def _deserialize_list_values(
+    def _decode_dct(
         self,
-        element: ET.Element,
-        list_type: str,
-        value_meta: ObjectMeta | None = None,
-    ) -> c.Iterator[t.Any]:
-        # A list is either the element itself, like a bare <IE>/<LST> that
-        # was not wrapped in an <Obj>, or a child of the same name. An <Obj>
-        # wrapped list can also use the <IE> form, e.g. a System.Object[] is
-        # serialized as <Obj><IE>...</IE></Obj>.
-        entries: ET.Element | None
-        if element.tag == list_type:
-            entries = element
-        else:
-            entries = element.find(list_type)
-            if entries is None:
-                entries = element.find("IE")
-        if entries is None:
-            return
-
-        for entry in entries:
-            entry_value = self.deserialize(entry, metadata=value_meta, clear=False)
-            yield entry_value
-
-    def _deserialize_dct(
-        self,
-        element: ET.Element,
+        node: ClixmlNode,
     ) -> dict[t.Any, t.Any]:
-        dictionary: dict[t.Any, t.Any] = {}
-        # The entries are either in the element itself, for a bare <DCT>, or
-        # in the <DCT> child of an <Obj>.
-        entries = element.findall("En" if element.tag == "DCT" else "DCT/En")
-        for entry in entries:
-            key = entry.find("*[@N='Key']")
-            value = entry.find("*[@N='Value']")
+        dct: ClixmlDict | None = None
+        if isinstance(node, ClixmlDict):
+            dct = node
+        elif isinstance(node, ClixmlObject) and isinstance(node.base, ClixmlDict):
+            dct = node.base
 
-            key = self.deserialize(key if key is not None else "", clear=False)
-            value = self.deserialize(value if value is not None else "", clear=False)
-            dictionary[key] = value
+        dictionary: dict[t.Any, t.Any] = {}
+        for key, value in dct.entries if dct is not None else []:
+            dictionary[self.decode(key, None)] = self.decode(value, None)
 
         return dictionary
 
-    def _deserialize_string(
-        self,
-        value: str | None,
-    ) -> str:
-        if value is None:
-            return ""
 
-        # Fast path, only strings containing an _xHHHH_ escape need decoding.
-        if "_" not in value or ("_x" not in value and "_X" not in value):
-            return value
-
-        decoded = _STRING_DESERIAL_ESCAPE.sub(_decode_string_escape, value)
-
-        # A char outside the BMP is escaped as its UTF-16 surrogate pair, e.g.
-        # _xD834__xDD1E_, which decodes to 2 lone surrogates. Round tripping
-        # through UTF-16 joins each pair into the char it represents, a lone
-        # surrogate without its pair is kept as is.
-        if not decoded.isascii() and _SURROGATE.search(decoded):
-            decoded = decoded.encode("utf-16-be", errors="surrogatepass").decode("utf-16-be", errors="surrogatepass")
-
-        return decoded
-
-    def _deserialize_secure_string(self, value: ET.Element) -> ET.Element | str:
-        if self.cipher is None:
-            # cipher is not set up so we can't decrypt the string, just return
-            # the raw element
-            return value
-
-        ss_string = base64.b64decode(value.text or "")
-        decryptor = self.cipher.decryptor()
-        decrypted_bytes = decryptor.update(ss_string) + decryptor.finalize()
-
-        unpadder = PKCS7(self.cipher.algorithm.block_size).unpadder()
-        unpadded_bytes = unpadder.update(decrypted_bytes) + unpadder.finalize()
-        decrypted_string = unpadded_bytes.decode("utf-16-le")
-
-        return decrypted_string
-
-    def _clear(self) -> None:
-        self.obj_id = 0
-        self.obj = {}
-        self.tn = {}
-        self.tn_id = 0
-
-    def _get_obj_id(self) -> str:
-        ref_id = str(self.obj_id)
-        self.obj_id += 1
-        return ref_id
-
-    def _get_types_from_obj(
-        self,
-        element: ET.Element,
-    ) -> list[str]:
-        obj_types = [e.text or "" for e in element.findall("TN/T")]
-
-        tn = element.find("TN")
-        if tn is not None and len(obj_types) > 0:
-            ref_id = tn.attrib["RefId"]
-            self.tn[ref_id] = obj_types
-
-        tn_ref = element.find("TNRef")
-        if tn_ref is not None:
-            ref_id = tn_ref.attrib["RefId"]
-            obj_types = self.tn[ref_id]
-
-        return obj_types
-
-    def _create_tn(
-        self,
-        parent: ET.Element,
-        types: list[str],
-    ) -> None:
-        main_type = types[0]
-        ref_id = self.tn.get(main_type, None)
-        if ref_id is None:
-            ref_id = self.tn_id
-            self.tn_id += 1
-            self.tn[main_type] = ref_id
-
-            tn = ET.SubElement(parent, "TN", RefId=str(ref_id))
-            for type_name in types:
-                ET.SubElement(tn, "T").text = type_name
+def _get_tag_from_value(
+    value: t.Any,
+) -> str:
+    # Get's the XML tag based on the value type, this is a simple list and
+    # explicit tagging is recommended.
+    value_type = t.cast("type[t.Any]", type(value))
+    if value_type is int:
+        # The first type that fits, like PowerShell does for a literal.
+        if -0x80000000 <= value <= 0x7FFFFFFF:
+            return "I32"
+        elif -0x8000000000000000 <= value <= 0x7FFFFFFFFFFFFFFF:
+            return "I64"
+        elif abs(value) <= _DECIMAL_MAX:
+            return "D"
         else:
-            ET.SubElement(parent, "TNRef", RefId=str(ref_id))
+            return "Db"
+    elif value_type is bool:
+        return "B"
+    elif value_type is float:
+        return "Db"
+    elif value_type is str:
+        return "S"
+    elif value_type is bytes:
+        return "BA"
+    elif value_type is uuid.UUID:
+        return "G"
+    elif isinstance(value, datetime.datetime):
+        return "DT"
+    elif value_type is list:
+        return "LST"
+    elif value_type is dict:
+        return "DCT"
+    elif isinstance(value, Queue):
+        return "QUE"
+    elif isinstance(value, GenericComplexObject):
+        return "ObjDynamic"
+    elif isinstance(value, ComplexObject):
+        return "Obj"
+    else:
+        # catch all, this probably isn't right but will not throw an error
+        return "S"
 
-    def _create_obj(
-        self,
-        parent: ET.Element,
-        obj: t.Any,
-        key: str | None = None,
-        meta: ObjectMeta | None = None,
-    ) -> None:
-        if isinstance(obj, ComplexObject):
-            for ref, value in self.obj.items():
-                if value == obj:
-                    sub_element = ET.SubElement(parent, "Ref", RefId=ref)
-                    if key is not None:
-                        sub_element.attrib["N"] = key
-                    return
 
-        if meta is None:
-            meta = ObjectMeta(name=key)
-        self.serialize(obj, metadata=meta, parent=parent, clear=False)
+def _get_type_metadata(
+    obj_types: list[str],
+) -> ObjectMeta | None:
+    # Gets the metadata for the first known type of an object.
+    structures = _TYPE_METADATA
+    for obj_type in obj_types:
+        if obj_type.startswith("Deserialized.System."):
+            obj_type = obj_type[13:]
+
+        is_list = False
+        if obj_type.endswith("[]"):
+            obj_type = obj_type[0:-2]
+            is_list = True
+        elif obj_type.startswith("System.Collections.Generic.List`1[["):
+            list_info = obj_type[35:-1]
+            obj_type = list_info.split(",")[0]
+            is_list = True
+        elif obj_type.startswith("System.Collections.ObjectModel.Collection`1[["):
+            list_info = obj_type[45:-1]
+            obj_type = list_info.split(",")[0]
+            is_list = True
+        elif obj_type.startswith("System.Collections.ObjectModel.ReadOnlyCollection`1[["):
+            list_info = obj_type[53:-1]
+            obj_type = list_info.split(",")[0]
+            is_list = True
+        elif obj_type.startswith("System.Collections.Generic.Dictionary`2[["):
+            dict_meta = obj_type[41:-2].split("],[")
+            key_type = structures.get(dict_meta[0].split(",")[0], ObjectMeta)()
+            value_type = structures.get(dict_meta[1].split(",")[0], ObjectMeta)()
+            return DictionaryMeta(dict_key_meta=key_type, dict_value_meta=value_type)
+
+        meta_factory = structures.get(obj_type)
+        if meta_factory is not None:
+            metadata = meta_factory()
+            if is_list:
+                metadata = ListMeta(list_value_meta=metadata)
+            return metadata
+
+    return None
+
+
+def _node_tag(node: ClixmlNode) -> str:
+    if node is None:
+        return "Nil"
+    elif isinstance(node, ClixmlObject):
+        return "Obj"
+    elif isinstance(node, (ClixmlPrimitive, ClixmlList)):
+        return node.tag
+    elif isinstance(node, ClixmlDict):
+        return "DCT"
+    else:
+        return "MS"
+
+
+def _node_xml(node: ClixmlNode) -> str:
+    # The XML of a node, the original XML when it was read from one.
+    if isinstance(node, (ClixmlObject, ClixmlMemberSet)):
+        if isinstance(node._source, str):
+            return node._source
+        elif node._source is not None:
+            return ET.tostring(node._source, encoding="utf-8", method="xml").decode()
+
+    return ET.tostring(write_clixml_element(node), encoding="utf-8", method="xml").decode()
+
+
+def _tag_matches(
+    node: ClixmlValue | ClixmlMemberSet,
+    tag: str,
+) -> bool:
+    # Whether a property node matches the metadata tag, the container types
+    # are always in an <Obj>.
+    if tag == "*":
+        return True
+    elif tag in ["Obj", "DCT", "LST", "IE", "QUE", "STK", "ObjDynamic"]:
+        return isinstance(node, ClixmlObject)
+    elif isinstance(node, ClixmlPrimitive):
+        return node.tag == tag
+    elif isinstance(node, ClixmlMemberSet):
+        return tag == "MS"
+    else:
+        return False
+
+
+def _list_entries(
+    node: ClixmlNode,
+    list_type: str,
+) -> list[ClixmlValue]:
+    # The entries of a bare list, or of the list in an object which can also
+    # use the <IE> form, e.g. a System.Object[] is <Obj><IE>...</IE></Obj>.
+    if isinstance(node, ClixmlList):
+        return node.items if node.tag == list_type else []
+
+    if isinstance(node, ClixmlObject) and isinstance(node.base, ClixmlList) and node.base.tag in [list_type, "IE"]:
+        return node.base.items
+
+    return []
 
 
 class TaggedValue:
@@ -814,77 +921,52 @@ class TaggedValue:
         self.value = value
 
 
-# Lookup tables used by Serializer, built once at import. deserialize() can
-# set the tag on the metadata it is given, so _TYPE_METADATA holds factories
-# that create new metadata for each lookup rather than shared instances.
+_PackFunction = t.Callable[[_LegacyEncoder, ObjectMeta, t.Any], "ClixmlValue | _Omitted"]
+
 _CONTAINER_TAGS = frozenset(("LST", "IE", "QUE", "STK", "DCT"))
 
 _PACK_FUNCTIONS: dict[str, _PackFunction] = {
     # primitive types
-    "S": lambda s, m, d: s._serialize_string(d),
-    "ToString": lambda s, m, d: s._serialize_string(d),
-    "C": lambda s, m, d: str(ord(d)),
-    "B": lambda s, m, d: str(d).lower(),
-    "DT": lambda s, m, d: _serialize_datetime(d),
-    "TS": lambda s, m, d: str(d),
-    "By": lambda s, m, d: str(d),
-    "SB": lambda s, m, d: str(d),
-    "U16": lambda s, m, d: str(d),
-    "I16": lambda s, m, d: str(d),
-    "U32": lambda s, m, d: str(d),
-    "I32": lambda s, m, d: str(d),
-    "U64": lambda s, m, d: str(d),
-    "I64": lambda s, m, d: str(d),
-    "Sg": lambda s, m, d: str(d),
-    "Db": lambda s, m, d: str(d),
-    "D": lambda s, m, d: str(d),
-    "BA": lambda s, m, d: base64.b64encode(d).decode(),
-    "G": lambda s, m, d: str(d),
-    "URI": lambda s, m, d: s._serialize_string(d),
-    "Version": lambda s, m, d: str(d),
-    "XD": lambda s, m, d: s._serialize_string(d),
-    "SBK": lambda s, m, d: s._serialize_string(d),
-    "SS": lambda s, m, d: s._serialize_secure_string(d),
-    "Obj": Serializer._serialize_obj,
-    "ObjDynamic": Serializer._serialize_dynamic_obj,
-    "LST": Serializer._serialize_lst,
-    "IE": Serializer._serialize_ie,
-    "QUE": Serializer._serialize_que,
-    "STK": Serializer._serialize_stk,
-    "DCT": Serializer._serialize_dct,
+    **{
+        tag: (lambda tag: lambda s, m, d: s._encode_primitive(tag, d))(tag)
+        for tag in [
+            "S",
+            "C",
+            "B",
+            "DT",
+            "TS",
+            "By",
+            "SB",
+            "U16",
+            "I16",
+            "U32",
+            "I32",
+            "U64",
+            "I64",
+            "Sg",
+            "Db",
+            "D",
+            "BA",
+            "G",
+            "URI",
+            "Version",
+            "XD",
+            "SBK",
+        ]
+    },
+    "SS": lambda s, m, d: s._encode_secure_string(d),
+    "Obj": _LegacyEncoder._encode_obj,
+    "ObjDynamic": _LegacyEncoder._encode_dynamic_obj,
+    "LST": _LegacyEncoder._encode_list,
+    "IE": lambda s, m, d: s._encode_list(m, d, tag="IE"),
+    "QUE": _LegacyEncoder._encode_que,
+    "STK": _LegacyEncoder._encode_stk,
+    "DCT": _LegacyEncoder._encode_dct,
 }
 
-_UNPACK_FUNCTIONS: dict[str, _UnpackFunction] = {
-    # Primitive types
-    "S": lambda s, d: s._deserialize_string(d.text),
-    "ToString": lambda s, d: s._deserialize_string(d.text),
-    "C": lambda s, d: chr(int(_element_text(d))),
-    "B": lambda s, d: _element_text(d).lower() == "true",
-    "DT": lambda s, d: d.text,
-    "TS": lambda s, d: d.text,
-    "By": lambda s, d: int(_element_text(d)),
-    "SB": lambda s, d: int(_element_text(d)),
-    "U16": lambda s, d: int(_element_text(d)),
-    "I16": lambda s, d: int(_element_text(d)),
-    "U32": lambda s, d: int(_element_text(d)),
-    "I32": lambda s, d: int(_element_text(d)),
-    "U64": lambda s, d: int(_element_text(d)),
-    "I64": lambda s, d: int(_element_text(d)),
-    "Sg": lambda s, d: float(_element_text(d)),
-    "Db": lambda s, d: float(_element_text(d)),
-    "D": lambda s, d: d.text,  # TODO: deserialize this
-    "BA": lambda s, d: base64.b64decode(_element_text(d)),
-    "G": lambda s, d: uuid.UUID(_element_text(d)),
-    "URI": lambda s, d: s._deserialize_string(d.text),
-    "Nil": lambda s, d: None,
-    "Version": lambda s, d: d.text,
-    "XD": lambda s, d: s._deserialize_string(d.text),
-    "SBK": lambda s, d: s._deserialize_string(d.text),
-    "SS": lambda s, d: s._deserialize_secure_string(d),
-    # references an object already deserialized
-    "Ref": lambda s, d: s.obj[d.attrib["RefId"]],
-}
-
+# Lookup table used by the decoder, built once at import. The decoder can set
+# the tag on the metadata it is given, so _TYPE_METADATA holds factories that
+# create new metadata for each lookup rather than shared instances.
 _TYPE_METADATA: dict[str, t.Callable[[], ObjectMeta]] = {
     "Selected.Microsoft.PowerShell.Commands.GenericMeasureInfo": lambda: ObjectMeta("Obj", object=CommandMetadataCount),
     "System.Array": ListMeta,

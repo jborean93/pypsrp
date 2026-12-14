@@ -11,7 +11,6 @@ import logging
 import struct
 import typing as t
 import uuid
-import warnings
 import xml.etree.ElementTree as ET
 
 from pypsrp.complex_objects import (
@@ -20,7 +19,6 @@ from pypsrp.complex_objects import (
     ComplexObject,
     DictionaryMeta,
     ErrorRecord,
-    GenericComplexObject,
     HostInfo,
     HostMethodIdentifier,
     InformationalRecord,
@@ -30,8 +28,8 @@ from pypsrp.complex_objects import (
     ProgressRecordType,
     PSThreadOptions,
     RemoteStreamOptions,
+    ValueMeta,
 )
-from pypsrp.exceptions import SerializationError
 
 if t.TYPE_CHECKING:
     from pypsrp.serializer import Serializer
@@ -103,8 +101,9 @@ class Message:
         destination: int,
         rpid: str | uuid.UUID | None,
         pid: str | uuid.UUID | None,
-        data: ComplexObject | PipelineOutput | PublicKeyRequest,
+        data: t.Any,
         serializer: Serializer,
+        message_type: int | None = None,
     ):
         """
         [MS-PSRP] 2.2.1 PowerShell Remoting Protocol Message
@@ -115,13 +114,18 @@ class Message:
         :param destination: The Destination of the message
         :param rpid: The uuid representation of the RunspacePool
         :param pid: The uuid representation of the PowerShell pipeline
-        :param data: The PSRP Message object
+        :param data: The PSRP Message object, or the value itself for a
+            message whose body is a value, like a stream record
         :param serializer: The serializer object used to serialize the message
             when packing
+        :param message_type: The MessageType, defaults to the MESSAGE_TYPE of
+            data. Required if data is a value that does not define it.
         """
         self.destination = destination
-        # Every PSRP message class defines MESSAGE_TYPE but the ComplexObject base type does not.
-        self.message_type: int = data.MESSAGE_TYPE  # pyright: ignore[reportAttributeAccessIssue]
+        if message_type is None:
+            # Every PSRP message class defines MESSAGE_TYPE but the ComplexObject base type does not.
+            message_type = t.cast(int, data.MESSAGE_TYPE)
+        self.message_type: int = message_type
 
         self.rpid = _to_uuid(rpid)
         self.pid = _to_uuid(pid)
@@ -141,8 +145,11 @@ class Message:
                 # an empty message like the PowerShell client does.
                 msg = b""
             else:
-                serialized_input = self._serializer.serialize(pipeline_input.data)
+                serialized_input = self._serializer.serialize_value(pipeline_input.data)
                 msg = serialized_input if serialized_input is not None else b""
+        elif self.message_type in _RECORD_MESSAGE_TYPES:
+            serialized_record = self._serializer.serialize_value(self.data)
+            msg = serialized_record if serialized_record is not None else b""
         elif self.message_type == MessageType.CONNECT_RUNSPACEPOOL and (
             t.cast(ConnectRunspacePool, self.data).min_runspaces is None
             and t.cast(ConnectRunspacePool, self.data).max_runspaces is None
@@ -189,34 +196,25 @@ class Message:
 
         message_obj = _MESSAGE_TYPES[message_type]
 
-        # PIPELINE_OUTPUT is a weird one, it contains the actual output objects
-        # not encapsulated so we set it to a dynamic object and the serializer
-        # will work out what is best
-        message: ComplexObject | PipelineOutput | PublicKeyRequest
+        # The body of the pipeline input/output and stream record messages is a
+        # value rather than a protocol structure, it is deserialized by the
+        # value codec.
+        message: t.Any
         if message_type == MessageType.PIPELINE_OUTPUT:
-            # try to deserialize using our known objects, if that fails then
-            # we want to get a generic object at least but raise a warning
-            try:
-                message_data = serializer.deserialize(message_data)
-            except SerializationError as err:
-                warnings.warn(
-                    "Failed to deserialize msg, trying to deserialize as generic complex object: %s" % str(err)
-                )
-                meta = ObjectMeta("ObjDynamic", object=GenericComplexObject)
-                message_data = serializer.deserialize(message_data, meta)
             message = PipelineOutput()
-            message.data = message_data
+            message.data = serializer.deserialize_value(message_data)
         elif message_type == MessageType.PIPELINE_INPUT:
-            message_data = serializer.deserialize(message_data)
             message = PipelineInput()
-            message.data = message_data
+            message.data = serializer.deserialize_value(message_data)
+        elif message_type in _RECORD_MESSAGE_TYPES:
+            message = serializer.deserialize_value(message_data, ObjectMeta("Obj", object=message_obj))
         elif message_type == MessageType.PUBLIC_KEY_REQUEST:
             message = PublicKeyRequest()
         else:
             message_meta = ObjectMeta("Obj", object=message_obj)
             message = serializer.deserialize(message_data, message_meta)
 
-        return Message(destination, rpid, pid, message, serializer)
+        return Message(destination, rpid, pid, message, serializer, message_type=message_type)
 
 
 class SessionCapability(ComplexObject):
@@ -285,13 +283,16 @@ class InitRunspacePool(ComplexObject):
             ("host_info", ObjectMeta("Obj", name="HostInfo", object=HostInfo)),
             (
                 "application_arguments",
-                DictionaryMeta(
+                ValueMeta(
                     name="ApplicationArguments",
-                    dict_types=[
-                        "System.Management.Automation.PSPrimitiveDictionary",
-                        "System.Collections.Hashtable",
-                        "System.Object",
-                    ],
+                    legacy_meta=DictionaryMeta(
+                        name="ApplicationArguments",
+                        dict_types=[
+                            "System.Management.Automation.PSPrimitiveDictionary",
+                            "System.Collections.Hashtable",
+                            "System.Object",
+                        ],
+                    ),
                 ),
             ),
         )
@@ -432,7 +433,14 @@ class RunspacePoolStateMessage(ComplexObject):
         super().__init__()
         self._extended_properties = (
             ("state", ObjectMeta("I32", name="RunspaceState")),
-            ("error_record", ObjectMeta("Obj", optional=True, object=ErrorRecord)),
+            (
+                "error_record",
+                ValueMeta(
+                    name="ExceptionAsErrorRecord",
+                    optional=True,
+                    legacy_meta=ObjectMeta("Obj", name="ExceptionAsErrorRecord", optional=True, object=ErrorRecord),
+                ),
+            ),
         )
         self.state = state
         self.error_record = error_record
@@ -535,9 +543,9 @@ class UserEvent(ComplexObject):
             ("event_id", ObjectMeta("I32", name="PSEventArgs.EventIdentifier")),
             ("source_id", ObjectMeta("S", name="PSEventArgs.SourceIdentifier")),
             ("time", ObjectMeta("DT", name="PSEventArgs.TimeGenerated")),
-            ("sender", ObjectMeta(name="PSEventArgs.Sender")),
-            ("args", ObjectMeta(name="PSEventArgs.SourceArgs")),
-            ("data", ObjectMeta(name="PSEventArgs.MessageData")),
+            ("sender", ValueMeta(name="PSEventArgs.Sender")),
+            ("args", ValueMeta(name="PSEventArgs.SourceArgs")),
+            ("data", ValueMeta(name="PSEventArgs.MessageData")),
             ("computer", ObjectMeta("S", name="PSEventArgs.ComputerName")),
             ("runspace_id", ObjectMeta("G", name="PSEventArgs.RunspaceId")),
         )
@@ -562,7 +570,12 @@ class ApplicationPrivateData(ComplexObject):
         :param data: A dict that contains data to sent to the PowerShell layer
         """
         super().__init__()
-        self._extended_properties = (("data", DictionaryMeta(name="ApplicationPrivateData")),)
+        self._extended_properties = (
+            (
+                "data",
+                ValueMeta(name="ApplicationPrivateData", legacy_meta=DictionaryMeta(name="ApplicationPrivateData")),
+            ),
+        )
         self.data = data
 
 
@@ -597,7 +610,7 @@ class GetCommandMetadata(ComplexObject):
             ),
             ("command_type", ObjectMeta(name="CommandType", object=CommandType)),
             ("namespace", ObjectMeta(name="Namespace")),
-            ("argument_list", ListMeta(name="ArgumentList")),
+            ("argument_list", ValueMeta(name="ArgumentList", legacy_meta=ListMeta(name="ArgumentList"))),
         )
         self.names = names
         self.command_type = command_type
@@ -626,7 +639,8 @@ class RunspacePoolHostCall(ComplexObject):
         self._extended_properties = (
             ("ci", ObjectMeta("I64", name="ci")),
             ("mi", ObjectMeta("Obj", name="mi", object=HostMethodIdentifier)),
-            ("mp", ListMeta(name="mp")),
+            # The args are a protocol defined list but each arg is a value.
+            ("mp", ListMeta(name="mp", list_value_meta=ValueMeta())),
         )
         self.ci = ci
         self.mi = mi
@@ -656,8 +670,15 @@ class RunspacePoolHostResponse(ComplexObject):
         self._extended_properties = (
             ("ci", ObjectMeta("I64", name="ci")),
             ("mi", ObjectMeta("Obj", name="mi", object=HostMethodIdentifier)),
-            ("mr", ObjectMeta(name="mr")),
-            ("me", ObjectMeta("Obj", name="me", object=ErrorRecord, optional=True)),
+            ("mr", ValueMeta(name="mr")),
+            (
+                "me",
+                ValueMeta(
+                    name="me",
+                    optional=True,
+                    legacy_meta=ObjectMeta("Obj", name="me", object=ErrorRecord, optional=True),
+                ),
+            ),
         )
         self.ci = ci
         self.mi = mi
@@ -735,7 +756,14 @@ class PipelineState(ComplexObject):
         super().__init__()
         self._extended_properties = (
             ("state", ObjectMeta("I32", name="PipelineState")),
-            ("error_record", ObjectMeta("Obj", name="ExceptionAsErrorRecord", optional=True)),
+            (
+                "error_record",
+                ValueMeta(
+                    name="ExceptionAsErrorRecord",
+                    optional=True,
+                    legacy_meta=ObjectMeta("Obj", name="ExceptionAsErrorRecord", optional=True),
+                ),
+            ),
         )
         self.state = state
         self.error_record = error_record
@@ -945,6 +973,18 @@ class ResetRunspaceState(ComplexObject):
         self._extended_properties = (("ci", ObjectMeta("I64", name="ci")),)
         self.ci = ci
 
+
+# The messages whose body is a stream record value.
+_RECORD_MESSAGE_TYPES = frozenset(
+    (
+        MessageType.ERROR_RECORD,
+        MessageType.DEBUG_RECORD,
+        MessageType.VERBOSE_RECORD,
+        MessageType.WARNING_RECORD,
+        MessageType.PROGRESS_RECORD,
+        MessageType.INFORMATION_RECORD,
+    )
+)
 
 _MESSAGE_TYPES: dict[int, type[ComplexObject | PipelineOutput | PublicKeyRequest]] = {
     MessageType.SESSION_CAPABILITY: SessionCapability,

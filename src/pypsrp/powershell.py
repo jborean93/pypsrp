@@ -16,9 +16,10 @@ import xml.etree.ElementTree as ET
 
 import requests.exceptions
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from pypsrp import _pool_manager
+from pypsrp._clixml import AesSessionCipher
+from pypsrp._host_dispatch import get_host_dispatcher
 from pypsrp._utils import version_equal_or_newer
 from pypsrp.complex_objects import (
     ApartmentState,
@@ -82,7 +83,6 @@ from pypsrp.shell import SignalCode, WinRS
 from pypsrp.wsman import NAMESPACES, OptionSet, SelectorSet, WSMan
 
 if t.TYPE_CHECKING:
-    from pypsrp.complex_objects import HostMethodIdentifier
     from pypsrp.host import PSHost
 
 log = logging.getLogger(__name__)
@@ -578,7 +578,7 @@ class RunspacePool:
             self.max_runspaces,
             PSThreadOptions(value=self.thread_options),
             ApartmentState(value=self.apartment_state),
-            HostInfo(host=self.host),
+            self._get_host_info(),
             application_arguments,
         )
         msgs = [session_capability, init_runspace_pool]
@@ -844,6 +844,13 @@ class RunspacePool:
 
         return return_values
 
+    def _get_host_info(self) -> HostInfo:
+        host_dispatcher = get_host_dispatcher(self.host)
+        if host_dispatcher is None:
+            return HostInfo(host=None)
+
+        return host_dispatcher.get_host_info()
+
     def _process_host_call(
         self,
         message: Message,
@@ -852,26 +859,22 @@ class RunspacePool:
     ) -> ComplexObject:
         host_call = t.cast(RunspacePoolHostCall | PipelineHostCall, message.data)
 
-        if self.host is None:
+        host_dispatcher = get_host_dispatcher(self.host)
+        if host_dispatcher is None:
             log.warning(
                 "Cannot run host call as no host was defined for the runspace, method: %s, args: %s"
                 % (str(host_call.mi), str(host_call.mp))
             )
             return host_call
 
-        # A host call received from the server always contains the method id and args.
-        response = self.host.run_method(
-            t.cast("HostMethodIdentifier", host_call.mi),
-            t.cast("list[t.Any]", host_call.mp),
-            self,
-            pipeline,
-        )
+        response = host_dispatcher.invoke(host_call, self, pipeline)
 
         if response is not None:
             msg = response_obj()
             msg.ci = host_call.ci
             msg.mi = host_call.mi
-            msg.mr = response
+            msg.mr = response.value
+            msg.me = response.error
 
             pid = pipeline.id if pipeline is not None else None
             fragments = self._fragmenter.fragment(msg, self.id, pid)
@@ -974,12 +977,7 @@ class RunspacePool:
         exchange_key = t.cast(rsa.RSAPrivateKeyWithSerialization, self._exchange_key)
         decrypted_key = exchange_key.decrypt(encrypted_key, pad_method)
 
-        iv = b"\x00" * 16  # PSRP doesn't use an IV
-        algorithm = algorithms.AES(decrypted_key)
-        mode = modes.CBC(iv)
-        cipher = Cipher(algorithm, mode)
-
-        self._serializer.cipher = cipher
+        self._serializer.cipher = AesSessionCipher(decrypted_key)
         self._key_exchanged = True
         self._exchange_key = None
 
@@ -1315,7 +1313,7 @@ class PowerShell:
         no_input = input_iter is None
         if apartment_state is None:
             apartment_state = self.runspace_pool.apartment_state
-        host_info = HostInfo(host=self.runspace_pool.host)
+        host_info = self.runspace_pool._get_host_info()
 
         pipeline = Pipeline(
             is_nested=self.is_nested,

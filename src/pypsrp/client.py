@@ -16,6 +16,7 @@ import warnings
 import xml.etree.ElementTree as ET
 import zlib
 
+from pypsrp._clixml import deserialize_string
 from pypsrp._utils import get_pwsh_script
 from pypsrp.complex_objects import PSInvocationState
 from pypsrp.exceptions import WinRMError
@@ -25,7 +26,6 @@ from pypsrp.powershell import (
     PSDataStreams,
     RunspacePool,
 )
-from pypsrp.serializer import Serializer
 from pypsrp.shell import Process, SignalCode, WinRS
 from pypsrp.wsman import WSMan
 
@@ -379,7 +379,7 @@ class Client:
             for error in element.findall("{%s}S[@S='Error']" % namespace):
                 errors.append(error.text or "")
 
-            output = Serializer()._deserialize_string("".join(errors))
+            output = deserialize_string("".join(errors))
 
         return output
 

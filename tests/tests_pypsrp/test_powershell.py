@@ -597,7 +597,7 @@ class TestRunspacePool:
         rs = RunspacePool(wsman)
 
         msg = Message(Destination.CLIENT, None, None, WarningRecord(message="warning msg"), None)  # pyright: ignore[reportArgumentType]
-        msg.data._to_string = "warning msg"  # pyright: ignore[reportAttributeAccessIssue]
+        msg.data._to_string = "warning msg"
 
         with pytest.warns(RunspacePoolWarning, match="warning msg"):
             rs._process_runspacepool_warning(msg)

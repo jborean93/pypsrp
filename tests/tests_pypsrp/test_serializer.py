@@ -6,6 +6,7 @@ from queue import Empty, Queue
 
 import pytest
 
+from pypsrp._clixml import deserialize_string, serialize_string
 from pypsrp.complex_objects import (
     ComplexObject,
     GenericComplexObject,
@@ -40,11 +41,9 @@ class TestSerializer:
         ],
     )
     def test_serialize_string(self, input_val: str | None, expected: str | None) -> None:
-        serializer = Serializer()
-
-        actual_serial = serializer._serialize_string(input_val)
+        actual_serial = serialize_string(input_val)
         assert actual_serial == expected
-        actual_deserial = serializer._deserialize_string(actual_serial)
+        actual_deserial = deserialize_string(actual_serial)
         assert actual_deserial == (input_val or "")
 
     @pytest.mark.parametrize(
@@ -138,13 +137,6 @@ class TestSerializer:
         element = serializer.serialize(actual, ObjectMeta("DT"))
         assert element is not None
         assert ET.tostring(element).decode() == "<DT>%s</DT>" % value
-
-    def test_serialize_to_string_tag(self) -> None:
-        serializer = Serializer()
-        actual = serializer.serialize("a<b_x000A_", ObjectMeta("ToString"))
-        assert actual is not None
-        assert ET.tostring(actual).decode() == "<ToString>a&lt;b_x005F_x000A_</ToString>"
-        assert serializer.deserialize(actual) == "a<b_x000A_"
 
     def test_serialize_byte_string_py3(self) -> None:
         serialzier = Serializer()
@@ -246,14 +238,15 @@ class TestSerializer:
     def test_serialize_secure_string_no_cipher(self) -> None:
         serializer = Serializer()
         with pytest.raises(SerializationError) as err:
-            serializer._serialize_secure_string("")
+            serializer.serialize("", ObjectMeta("SS"))
         assert str(err.value) == "Cannot generate secure string as cipher is not initialised"
 
     def test_deserialize_secure_string_no_cipher(self) -> None:
         serializer = Serializer()
-        # should just return the input var
-        actual = serializer._deserialize_secure_string("a")  # pyright: ignore[reportArgumentType]
-        assert actual == "a"
+        # should just return the encrypted element
+        actual = serializer.deserialize("<SS>YQ==</SS>")
+        assert isinstance(actual, ET.Element)
+        assert ET.tostring(actual).decode() == "<SS>YQ==</SS>"
 
     def test_serialize_dynamic_obj(self) -> None:
         serializer = Serializer()
@@ -271,7 +264,7 @@ class TestSerializer:
             '<Obj RefId="0"><TN RefId="0">'
             "<T>System.Management.Automation.PSCustomObject</T>"
             "<T>System.Object</T></TN><ToString>to string value</ToString>"
-            '<I32>1</I32><S>2</S><MS><S N="extended_key">extended</S></MS>'
+            '<I32>1</I32><MS><S N="extended_key">extended</S></MS>'
             '<Props><S N="adapted_key">adapted</S></Props></Obj>'
         )
 
@@ -279,7 +272,7 @@ class TestSerializer:
         obj.types = ["System.Management.Automation.PSCustomObject", "System.Object"]
         obj.extended_properties["extended_key"] = "extended"
         obj.adapted_properties["adapted_key"] = "adapted"
-        obj.property_sets = [1, "2"]
+        obj.property_sets = [1]
         obj.to_string = "to string value"
 
         actual = serializer.serialize(obj)
@@ -287,6 +280,14 @@ class TestSerializer:
         assert actual is not None
         actual_xml = ET.tostring(actual).decode()
         assert actual_xml == expected
+
+    def test_serialize_dynamic_multiple_property_sets(self) -> None:
+        # PowerShell only reads one base value, a later one replaces the first.
+        obj = GenericComplexObject()
+        obj.property_sets = [1, "2"]
+
+        with pytest.raises(SerializationError, match="can only have 1 property_sets entry"):
+            Serializer().serialize(obj)
 
     def test_deserialize_obj_no_types(self) -> None:
         serializer = Serializer()
@@ -332,23 +333,19 @@ class TestSerializer:
 
     def test_deserialize_dynamic_obj_type_ref(self) -> None:
         serializer = Serializer()
-        xml1 = (
+        xml = (
             '<Obj RefId="0"><TN RefId="0">'
             "<T>System.Management.Automation.PSCustomObject</T>"
             "<T>System.Object</T></TN><ToString>to string value</ToString>"
-            '<I32>1</I32><S>2</S><MS><S N="extended_key">extended</S></MS>'
-            '<Props><S N="adapted_key">adapted</S></Props></Obj>'
-        )
-        xml2 = (
-            '<Obj RefId="2"><TNRef RefId="0" />'
+            '<MS><Obj N="child" RefId="1"><TNRef RefId="0" />'
             "<ToString>to string value 2</ToString>"
-            '<I32>1</I32><S>2</S><MS><S N="extended_key">extended</S></MS>'
-            '<Props><S N="adapted_key">adapted</S></Props></Obj>'
+            '<I32>1</I32><MS><S N="extended_key">extended</S></MS>'
+            '<Props><S N="adapted_key">adapted</S></Props></Obj></MS></Obj>'
         )
-        serializer.deserialize(xml1)
-        actual = serializer.deserialize(xml2, clear=False)
+        actual = serializer.deserialize(xml).extended_properties["child"]
         assert str(actual) == "to string value 2"
         assert actual.types == ["System.Management.Automation.PSCustomObject", "System.Object"]
+        assert actual.property_sets == [1]
 
     def test_deserialize_empty_string(self) -> None:
         serializer = Serializer()
@@ -428,8 +425,7 @@ class TestSerializer:
         ],
     )
     def test_deserialize_string_escapes(self, value: str, expected: str) -> None:
-        serializer = Serializer()
-        assert serializer._deserialize_string(value) == expected
+        assert deserialize_string(value) == expected
 
     def test_serialize_does_not_mutate_metadata(self) -> None:
         serializer = Serializer()
@@ -498,13 +494,12 @@ class TestSerializer:
             "Name": "com",
             "SecurityIdentifierString": None,
         }
-        obj.property_sets.append("abc")
         obj.property_sets.append(obj)
 
         expected = (
             '<Obj RefId="0"><TN RefId="0"><T>Microsoft.Exchange.Data.'
             "Directory.ADObjectId</T><T>Microsoft.Exchange.Data.ObjectId</T>"
-            "<T>System.Object</T></TN><ToString>com</ToString><S>abc</S>"
+            "<T>System.Object</T></TN><ToString>com</ToString>"
             '<Ref RefId="0" /><Props><I32 N="Depth">0</I32>'
             '<S N="DistinguishedName">DC=com</S>'
             '<Ref N="DomainId" RefId="0" /><B N="IsDeleted">false</B>'

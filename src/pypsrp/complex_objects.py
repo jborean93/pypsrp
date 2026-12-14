@@ -95,6 +95,36 @@ class DictionaryMeta(ObjectMeta):
             self.dict_types = dict_types
 
 
+class ValueMeta(ObjectMeta):
+    def __init__(
+        self,
+        name: str | None = None,
+        optional: bool = False,
+        legacy_meta: ObjectMeta | None = None,
+    ) -> None:
+        """
+        Marks a property of a PSRP message that holds a caller facing value,
+        like a command parameter, pipeline input/output or a host call
+        argument, rather than part of the protocol structure. The serializer
+        hands the value to its ValueCodec instead of serializing it itself.
+
+        Any element is accepted for the property, the value codec decides how
+        it is read.
+
+        :param name: The property name
+        :param optional: Whether the property is omitted when the value is None
+        :param legacy_meta: How the LegacyValueCodec serializes the value, by
+            default the type is inferred from the value. Other codecs ignore
+            it. The same instance is used for every value the slot holds, like
+            each entry of a list, as the legacy serializer behaviour depends on
+            that.
+        """
+        super().__init__("*", name, optional)
+        if legacy_meta is None:
+            legacy_meta = ObjectMeta(name=name, optional=optional)
+        self.legacy_meta = legacy_meta
+
+
 class ComplexObject:
     def __init__(self) -> None:
         self._adapted_properties: tuple[tuple[str, ObjectMeta], ...] = ()
@@ -653,7 +683,7 @@ class CommandParameter(ComplexObject):
         super().__init__()
         self._extended_properties = (
             ("name", ObjectMeta("S", name="N")),
-            ("value", ObjectMeta(name="V")),
+            ("value", ValueMeta(name="V")),
         )
         self.name = name
         self.value = value
