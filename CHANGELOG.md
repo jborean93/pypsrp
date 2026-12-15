@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.10.0 - TBD
+## 0.10.0 - 2026-12-15
 
 * Improved performance of PSRP fragment parsing and reassembly, large messages such as `Client.fetch` output were reassembled in quadratic time
 * Fix a PSRP fragment that declares more data bytes than remain, it now raises `FragmentError`
